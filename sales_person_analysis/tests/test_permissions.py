@@ -72,6 +72,19 @@ class TestAnalysisPermissions(IntegrationTestCase):
 			)
 			self.assertEqual(result["doctype"], "Sales Invoice")
 
+	def test_item_group_read_is_not_the_gate(self):
+		# Filter options must load when Item Group DocPerm is missing. Sales
+		# User and custom roles often have no Item Group read.
+		if not self.company:
+			self.skipTest("No company configured")
+		with patch(
+			"sales_person_analysis.api.analysis.frappe.get_all",
+			side_effect=frappe.PermissionError,
+		):
+			options = get_filter_options("Sales Invoice")
+		self.assertIn("item_groups", options)
+		self.assertIsInstance(options["item_groups"], list)
+
 	def test_guest_cannot_call_without_permission(self):
 		# Whitelisted methods still check has_permission; Guest lacks SI read.
 		frappe.set_user("Guest")

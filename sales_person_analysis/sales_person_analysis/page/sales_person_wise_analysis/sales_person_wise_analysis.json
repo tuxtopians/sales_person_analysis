@@ -12,6 +12,9 @@
  "page_name": "sales-person-wise-analysis",
  "roles": [
   {
+   "role": "Desk User"
+  },
+  {
    "role": "System Manager"
   },
   {

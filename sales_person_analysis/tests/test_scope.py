@@ -17,10 +17,18 @@ from frappe.tests import IntegrationTestCase, UnitTestCase
 from frappe.utils import flt, getdate, today
 
 from sales_person_analysis.api.analysis import get_customer_wise_sales, get_filter_options
-from sales_person_analysis.api.scope import SCOPE_OWN, SCOPE_SEE_ALL, SCOPE_TEAM, resolve_scope
+from sales_person_analysis.api.scope import (
+	SCOPE_OWN,
+	SCOPE_SEE_ALL,
+	SCOPE_TEAM,
+	get_linked_sales_persons,
+	resolve_scope,
+)
+from sales_person_analysis.constants import PAGE_NAME
 from sales_person_analysis.install import (
 	SETTINGS_DOCTYPE,
 	ensure_sales_person_analysis_settings,
+	sync_page,
 )
 from sales_person_analysis.tests import utils as tu
 
@@ -70,6 +78,73 @@ class TestScopeResolution(UnitTestCase):
 			for roles, expected in cases:
 				with patch("sales_person_analysis.api.scope.frappe.get_roles", return_value=roles):
 					self.assertEqual(resolve_scope("person@example.com"), expected, roles)
+
+	def test_linked_sales_persons_merge_employee_and_user_permission(self):
+		with (
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_for_employee",
+				return_value=["Beta", "Alpha"],
+			),
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_from_user_permissions",
+				return_value=["Alpha", "Gamma"],
+			),
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_matching_user_name",
+				return_value=[],
+			),
+		):
+			self.assertEqual(get_linked_sales_persons("person@example.com"), ["Alpha", "Beta", "Gamma"])
+
+	def test_linked_sales_persons_include_name_match(self):
+		with (
+			patch("sales_person_analysis.api.scope._sales_persons_for_employee", return_value=[]),
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_from_user_permissions",
+				return_value=[],
+			),
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_matching_user_name",
+				return_value=["Shaheem"],
+			),
+		):
+			self.assertEqual(get_linked_sales_persons("shaheem@example.com"), ["Shaheem"])
+
+	def test_linked_sales_persons_empty_without_employee_or_permission(self):
+		with (
+			patch("sales_person_analysis.api.scope._sales_persons_for_employee", return_value=[]),
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_from_user_permissions",
+				return_value=[],
+			),
+			patch(
+				"sales_person_analysis.api.scope._sales_persons_matching_user_name",
+				return_value=[],
+			),
+		):
+			self.assertEqual(get_linked_sales_persons("person@example.com"), [])
+
+	def test_user_name_labels_skip_admin_and_guest(self):
+		from sales_person_analysis.api.scope import _user_name_labels
+
+		with patch(
+			"sales_person_analysis.api.scope.frappe.db.get_value",
+			return_value={"full_name": "Administrator", "first_name": "Guest"},
+		):
+			self.assertEqual(_user_name_labels("Administrator"), [])
+			self.assertEqual(_user_name_labels("guest@example.com"), [])
+
+	def test_user_name_labels_include_full_name_and_email(self):
+		from sales_person_analysis.api.scope import _user_name_labels
+
+		with patch(
+			"sales_person_analysis.api.scope.frappe.db.get_value",
+			return_value={"full_name": "Muhammed Shaheem", "first_name": "Shaheem"},
+		):
+			self.assertEqual(
+				_user_name_labels("shaheem@g2technology.ai"),
+				["Muhammed Shaheem", "Shaheem"],
+			)
 
 
 class TestSalesPersonScope(IntegrationTestCase):
@@ -376,6 +451,33 @@ class TestSalesPersonScope(IntegrationTestCase):
 				self._amount()
 		self.assertIn("Employee", str(raised.exception))
 
+	def test_own_only_via_user_permission_without_employee(self):
+		self._need_data()
+		if not frappe.db.exists("DocType", "User Permission"):
+			self.skipTest("User Permission is not installed")
+		perm = frappe.get_doc(
+			{
+				"doctype": "User Permission",
+				"user": self.nolink_user,
+				"allow": "Sales Person",
+				"for_value": self.parent_sp,
+			}
+		)
+		perm.insert(ignore_permissions=True)
+		self.addCleanup(
+			lambda: frappe.delete_doc(
+				"User Permission", perm.name, force=True, ignore_permissions=True
+			)
+			if frappe.db.exists("User Permission", perm.name)
+			else None
+		)
+		with self._as(self.nolink_user, ["Sales User"]):
+			self.assertAlmostEqual(self._amount(), self.own_total, places=2)
+			options = get_filter_options("Sales Invoice")
+		self.assertEqual(options["sales_persons"], [self.parent_sp])
+		self.assertEqual(options["restriction"]["scope"], "own")
+		self.assertTrue(options["restriction"]["read_only"])
+
 	def test_return_outside_scope_is_not_visible(self):
 		self._need_data()
 		posting_date = today()
@@ -421,6 +523,31 @@ class TestSalesPersonScope(IntegrationTestCase):
 			self.assertEqual(doc.defaults_applied, 1)
 		finally:
 			_restore_settings(snapshot)
+
+	def test_settings_save_copies_role_onto_the_page(self):
+		role_name = "_SPA Page Role"
+		if not frappe.db.exists("Role", role_name):
+			frappe.get_doc({"doctype": "Role", "role_name": role_name}).insert(
+				ignore_permissions=True
+			)
+		sync_page()
+		doc = frappe.get_doc(SETTINGS_DOCTYPE)
+		snapshot = _snapshot_settings(doc)
+		try:
+			if not any(row.role == role_name for row in doc.see_all_roles):
+				doc.append("see_all_roles", {"role": role_name})
+			doc.save(ignore_permissions=True)
+			page = frappe.get_doc("Page", PAGE_NAME)
+			page.reload()
+			self.assertIn(role_name, {row.role for row in page.roles})
+			self.assertIn("Desk User", {row.role for row in page.roles})
+		finally:
+			_restore_settings(snapshot)
+			page = frappe.get_doc("Page", PAGE_NAME)
+			page.reload()
+			self.assertNotIn(role_name, {row.role for row in page.roles})
+			if frappe.db.exists("Role", role_name):
+				frappe.delete_doc("Role", role_name, force=True, ignore_permissions=True)
 
 	def test_role_can_belong_to_only_one_scope(self):
 		doc = frappe.get_doc(SETTINGS_DOCTYPE)

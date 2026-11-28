@@ -33,6 +33,10 @@ class TestInstallHelpers(UnitTestCase):
 		result = install._insert_links_after(rows, "A", [{"type": "Link", "link_to": "B"}])
 		self.assertEqual([r["link_to"] for r in result], ["A", "B"])
 
+	def test_page_standard_roles_include_desk_user(self):
+		self.assertIn("Desk User", install.PAGE_STANDARD_ROLES)
+		self.assertIn("Sales User", install.PAGE_STANDARD_ROLES)
+
 	def test_workspace_and_sidebar_row_shapes(self):
 		link = {"label": "L", "link_to": "sales-person-wise-analysis", "link_type": "Page"}
 		ws = install._workspace_link_row(link)

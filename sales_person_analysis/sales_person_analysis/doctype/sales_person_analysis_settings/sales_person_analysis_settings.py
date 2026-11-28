@@ -26,3 +26,13 @@ class SalesPersonAnalysisSettings(Document):
 						)
 					)
 				seen[role] = label
+
+	def on_update(self):
+		# A role in these tables is not enough: Frappe will not load the Page
+		# unless that role is also on the Page document.
+		from sales_person_analysis.install import sync_page_roles
+
+		roles = []
+		for fieldname in ("own_only_roles", "team_roles", "see_all_roles"):
+			roles.extend(row.role for row in self.get(fieldname) or [] if row.role)
+		sync_page_roles(extra_roles=roles)
