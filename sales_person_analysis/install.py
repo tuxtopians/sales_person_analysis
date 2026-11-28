@@ -26,6 +26,18 @@ DEFAULT_ROLE_ROWS = (
 	("see_all_roles", "System Manager"),
 )
 SETTINGS_DOCTYPE = "Sales Person Analysis Settings"
+ROLE_CHILD = "Sales Person Analysis Role"
+# Anyone who can open Desk can open the page. Settings still decide the data
+# scope. Keep the selling/accounts roles so a site that removes Desk User
+# from the Page JSON still matches the README.
+PAGE_STANDARD_ROLES = (
+	"Desk User",
+	"System Manager",
+	"Sales Manager",
+	"Sales User",
+	"Accounts Manager",
+	"Accounts User",
+)
 
 
 def after_install():
@@ -65,7 +77,73 @@ def sync_page():
 		+ "/sales_person_analysis/page/sales_person_wise_analysis/sales_person_wise_analysis.json"
 	)
 	import_file_by_path(page_path, force=True)
+	sync_page_roles()
 	frappe.clear_cache()
+
+
+def sync_page_roles(extra_roles=None):
+	"""Page Has Role must include every Settings role, or that user cannot open it.
+
+	import_file_by_path(force=True) resets roles from the JSON. Call this
+	after that, and again when Sales Person Analysis Settings is saved.
+	"""
+	if not frappe.db.exists("DocType", "Page"):
+		return
+	if not frappe.db.exists("Page", PAGE_NAME):
+		return
+
+	wanted = {role for role in PAGE_STANDARD_ROLES if role}
+	if extra_roles is None:
+		wanted.update(_settings_role_names())
+	else:
+		wanted.update(role for role in extra_roles if role)
+
+	page = frappe.get_doc("Page", PAGE_NAME)
+	existing = [row.role for row in page.roles if row.role]
+	wanted_list = []
+	for role in list(PAGE_STANDARD_ROLES) + sorted(wanted - set(PAGE_STANDARD_ROLES)):
+		if role not in wanted or role in wanted_list:
+			continue
+		if not frappe.db.exists("Role", role):
+			continue
+		wanted_list.append(role)
+
+	if existing == wanted_list:
+		return
+
+	# Do not Page.save() a standard page: developer_mode would export, and
+	# some sites block writes to standard documents. Has Role is the table
+	# Frappe reads for page access.
+	frappe.db.delete("Has Role", {"parent": PAGE_NAME, "parenttype": "Page", "parentfield": "roles"})
+	for idx, role in enumerate(wanted_list, start=1):
+		frappe.get_doc(
+			{
+				"doctype": "Has Role",
+				"parent": PAGE_NAME,
+				"parenttype": "Page",
+				"parentfield": "roles",
+				"role": role,
+				"idx": idx,
+			}
+		).insert(ignore_permissions=True)
+	frappe.clear_cache()
+
+
+def _settings_role_names() -> set[str]:
+	if not frappe.db.exists("DocType", ROLE_CHILD):
+		return set()
+	rows = frappe.db.sql(
+		f"""
+		SELECT role
+		FROM `tab{ROLE_CHILD}`
+		WHERE parent = %s
+			AND parenttype = %s
+			AND IFNULL(role, '') != ''
+		""",
+		(SETTINGS_DOCTYPE, SETTINGS_DOCTYPE),
+		pluck=True,
+	)
+	return {role for role in (rows or []) if role}
 
 
 def sync_navigation():

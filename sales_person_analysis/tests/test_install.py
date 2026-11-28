@@ -24,6 +24,7 @@ class TestInstallSync(IntegrationTestCase):
 		page = frappe.get_doc("Page", PAGE_NAME)
 		self.assertEqual(page.title, "Sales Person Wise Analysis")
 		roles = {r.role for r in page.roles}
+		self.assertIn("Desk User", roles)
 		self.assertIn("Sales User", roles)
 		self.assertIn("System Manager", roles)
 

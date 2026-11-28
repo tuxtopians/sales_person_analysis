@@ -508,7 +508,10 @@ def _get_sales_persons() -> list[str]:
 
 
 def _get_item_groups() -> list[str]:
-	rows = frappe.get_all(
+	# db.get_all skips DocPerm. Sales User / custom roles often have no Item
+	# Group read, and that must not block the page. Scope already decided who
+	# can load filter options.
+	rows = frappe.db.get_all(
 		"Item Group",
 		fields=["name"],
 		order_by="name asc",

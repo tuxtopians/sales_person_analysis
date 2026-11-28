@@ -12,6 +12,10 @@ the Sales Person tree:
 
 When several roles match, the broadest scope wins. A role in none of the
 lists cannot load the page data.
+
+Own Only and Team resolve the user's Sales Persons from the Employee link,
+User Permission on Sales Person, or a Sales Person name that matches the
+user. Any one is enough.
 """
 
 from __future__ import annotations
@@ -104,20 +108,113 @@ def get_configured_role_sets() -> dict[str, set[str]]:
 
 
 def get_linked_sales_persons(user: str) -> list[str]:
-	"""Enabled Sales Persons for the user's active Employee (Employee.user_id)."""
+	"""Enabled Sales Persons this user is allowed to treat as their own.
+
+	ERPNext sites often use one or more of:
+
+	- Sales Person.employee → Employee.user_id (HR link)
+	- User Permission on Sales Person (the usual desk restriction)
+	- Sales Person name / sales_person_name matching the user's full name,
+	  first name, or email local-part (shaheem@… → Sales Person "Shaheem")
+
+	Own Only and Team need at least one of those. A missing Employee link
+	alone must not deny a user who already has a Sales Person permission
+	or a matching Sales Person record.
+	"""
+	seen = set()
+	names = []
+	for name in (
+		_sales_persons_for_employee(user)
+		+ _sales_persons_from_user_permissions(user)
+		+ _sales_persons_matching_user_name(user)
+	):
+		if name and name not in seen:
+			seen.add(name)
+			names.append(name)
+	names.sort()
+	return names
+
+
+def _sales_persons_for_employee(user: str) -> list[str]:
+	"""Sales Persons whose Employee.user_id is this user.
+
+	Treat a blank Employee status as Active. Only Left / Inactive /
+	Suspended employees are skipped. enabled is missing-as-on: a NULL
+	checkbox must not hide the row.
+	"""
 	return frappe.db.sql(
 		"""
 		SELECT sp.name
 		FROM `tabSales Person` sp
 		INNER JOIN `tabEmployee` emp ON emp.name = sp.employee
 		WHERE emp.user_id = %s
-			AND emp.status = 'Active'
-			AND IFNULL(sp.enabled, 0) = 1
+			AND IFNULL(emp.status, 'Active') NOT IN ('Left', 'Inactive', 'Suspended')
+			AND IFNULL(sp.enabled, 1) = 1
 		ORDER BY sp.name
 		""",
 		(user,),
 		pluck=True,
-	)
+	) or []
+
+
+def _sales_persons_from_user_permissions(user: str) -> list[str]:
+	"""Sales Person User Permissions for this user, if that DocType exists."""
+	if not frappe.db.exists("DocType", "User Permission"):
+		return []
+	return frappe.db.sql(
+		"""
+		SELECT DISTINCT sp.name
+		FROM `tabUser Permission` up
+		INNER JOIN `tabSales Person` sp ON sp.name = up.for_value
+		WHERE up.user = %s
+			AND up.allow = 'Sales Person'
+			AND IFNULL(up.for_value, '') != ''
+			AND IFNULL(sp.enabled, 1) = 1
+		ORDER BY sp.name
+		""",
+		(user,),
+		pluck=True,
+	) or []
+
+
+_NAME_MATCH_SKIP = frozenset({"administrator", "guest", "admin", "user"})
+
+
+def _sales_persons_matching_user_name(user: str) -> list[str]:
+	"""Enabled Sales Persons whose name equals this user's name or login."""
+	labels = _user_name_labels(user)
+	if not labels:
+		return []
+	keys = list({label.lower() for label in labels})
+	return frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabSales Person`
+		WHERE IFNULL(enabled, 1) = 1
+			AND (
+				LOWER(name) IN %(keys)s
+				OR LOWER(IFNULL(sales_person_name, '')) IN %(keys)s
+			)
+		ORDER BY name
+		""",
+		{"keys": keys},
+		pluck=True,
+	) or []
+
+
+def _user_name_labels(user: str) -> list[str]:
+	labels = []
+	seen = set()
+	row = frappe.db.get_value("User", user, ["full_name", "first_name"], as_dict=True) or {}
+	local = (user or "").split("@", 1)[0].strip()
+	for val in (row.get("full_name"), row.get("first_name"), local):
+		label = (val or "").strip()
+		key = label.lower()
+		if not label or key in seen or key in _NAME_MATCH_SKIP:
+			continue
+		seen.add(key)
+		labels.append(label)
+	return labels
 
 
 def expand_with_descendants(sales_persons: list[str]) -> list[str]:
@@ -194,7 +291,9 @@ def _context(
 
 def _no_sales_person_message():
 	return _(
-		"No Sales Person is linked to your user. Link an active Employee (User ID) to an enabled Sales Person."
+		"No Sales Person is linked to your user. Link an Employee (User ID) to an enabled "
+		"Sales Person, add a User Permission on Sales Person, or name the Sales Person "
+		"the same as this user's full name."
 	)
 
 

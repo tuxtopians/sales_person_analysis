@@ -25,9 +25,9 @@ Who can see sales is the user's role, configured in **Sales Person Analysis Sett
 | Team | Sales Manager | That Sales Person plus every descendant |
 | See All | System Manager | Every Sales Person |
 
-If a user has more than one of these roles, the broadest scope wins: See All, then Team, then Own Only. **Administrator** always sees everything, even when See All is empty. A role that is not in any list can open the page only to be denied. Accounts User and Accounts Manager are on the page and are not in the default lists, so add them (usually to See All) if they should use it.
+If a user has more than one of these roles, the broadest scope wins: See All, then Team, then Own Only. **Administrator** always sees everything, even when See All is empty. Any Desk User can open the page. A role that is not in any list is denied when the data loads. Saving **Sales Person Analysis Settings** also copies those roles onto the page, so a custom role added there can open it after the user refreshes. Accounts User and Accounts Manager are on the page and are not in the default lists, so add them (usually to See All) if they should use it.
 
-Link the user on an active Employee (`user_id`) and that Employee on an enabled Sales Person. Own Only and Team with no such link are denied. A user cannot request a Sales Person outside their scope, including by export or by editing the request.
+Own Only and Team need a Sales Person for the logged-in user. That can be an Employee (`user_id`) on an enabled Sales Person, a **User Permission** on Sales Person, or a Sales Person whose name matches the user's full name, first name, or email local-part. Any one is enough. Left / Inactive / Suspended employees are skipped. Own Only and Team with none of those are denied. A user cannot request a Sales Person outside their scope, including by export or by editing the request.
 
 ## Returns
 
