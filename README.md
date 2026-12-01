@@ -39,9 +39,9 @@ Payment filters submitted documents by what the customer still owes. Pending is 
 
 Delivery filters the same submitted documents by what is still to ship. Pending means stock is still to deliver. Delivered means nothing is left to deliver.
 
-A Sales Order is delivered when `delivery_status` is Fully Delivered, Not Applicable, or Closed, when `per_delivered` is at least 99.999999, or when `skip_delivery_note` is set. Partly Delivered and Not Delivered stay Pending.
+A Sales Order is delivered when `status` is Closed, Completed, or To Bill (delivery already finished; Closed stops the remaining quantity), when `delivery_status` is Fully Delivered, Not Applicable, or Closed, when `per_delivered` is at least 99.999999, or when `skip_delivery_note` is set. Partly Delivered and Not Delivered stay Pending unless the order itself is Closed.
 
-A Sales Invoice is pending when `update_stock` is off and it is not a credit note, and a stock row still has quantity above `delivered_qty`. A row from a Delivery Note (`dn_detail`) is already delivered. Drop-ship rows are not company delivery work. A service-only invoice is Delivered. An `update_stock` invoice is Delivered. A credit note is Delivered.
+A Sales Invoice is pending when `update_stock` is off and it is not a credit note, `per_delivered` is below 99.999999, and a stock row still has quantity above `delivered_qty`. A row from a Delivery Note (`dn_detail` or `delivery_note`) is already delivered. A row billed from a Sales Order is Delivered once that order or order item has nothing left to ship, even when the invoice row has no `dn_detail` (the usual Sales Order → Delivery Note → Sales Invoice flow). Drop-ship rows are not company delivery work. A service-only invoice is Delivered. An `update_stock` invoice is Delivered. A credit note is Delivered.
 
 The sales person is the one on the credit note's Sales Team, and role scope applies to that person. ERPNext's Return button does not copy Sales Team, so the sales person has to be on the credit note or it will not reduce that person's figures.
 
