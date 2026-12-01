@@ -35,7 +35,9 @@ Amount rules
   is Paid, not Pending. Cancelled documents are never included.
 - Delivery status is a separate filter on the same submitted documents.
   Pending means stock is still to deliver. Delivered means nothing is left
-  to deliver. All is both, and it is the default. See _delivery_condition.
+  to deliver (including Closed / Completed orders, and invoices whose
+  linked order or Delivery Note is already done). All is both, and it is
+  the default. See _delivery_condition.
 - Sales Order has no return document. A credit note does not change a
   submitted order's base_grand_total, so Sales Order mode is order totals only.
 - Group by Customer or Invoice without an item-group filter uses each
@@ -438,14 +440,7 @@ def _delivery_condition(doctype: str, delivery_status: str, alias: str = "doc") 
 	if delivery_status == DELIVERY_ALL:
 		return None
 	if doctype == "Sales Order":
-		# Fully Delivered, closed, not applicable, or skip-delivery orders have
-		# nothing left to ship. Partly and not delivered stay Pending.
-		# per_delivered uses the same cutoff as ERPNext status_updater.
-		delivered = (
-			f"(IFNULL({alias}.skip_delivery_note, 0) = 1 "
-			f"OR {alias}.delivery_status IN ('Fully Delivered', 'Not Applicable', 'Closed') "
-			f"OR IFNULL({alias}.per_delivered, 0) >= 99.999999)"
-		)
+		delivered = _sales_order_delivered_sql(alias)
 		if delivery_status == DELIVERY_DELIVERED:
 			return delivered
 		return f"NOT {delivered}"
@@ -455,16 +450,38 @@ def _delivery_condition(doctype: str, delivery_status: str, alias: str = "doc") 
 	return f"NOT ({pending})"
 
 
+def _sales_order_delivered_sql(alias: str = "doc") -> str:
+	"""Sales Order with nothing left for the company to ship.
+
+	Closing a Sales Order sets status = Closed and leaves delivery_status as
+	Not Delivered / Partly Delivered, so fulfilment reports must use status.
+	Completed and To Bill mean delivery already finished. Fully Delivered,
+	Not Applicable, skip-delivery, and the status_updater per_delivered
+	cutoff are the same signals ERPNext uses on the order itself.
+	"""
+	return (
+		f"(IFNULL({alias}.skip_delivery_note, 0) = 1 "
+		f"OR {alias}.status IN ('Closed', 'Completed', 'To Bill') "
+		f"OR {alias}.delivery_status IN ('Fully Delivered', 'Not Applicable', 'Closed') "
+		f"OR IFNULL({alias}.per_delivered, 0) >= 99.999999)"
+	)
+
+
 def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 	"""Invoice still has company stock to deliver.
 
 	update_stock and credit notes are not pending. A row created from a
-	Delivery Note (dn_detail) is already delivered. Drop-ship rows are left
-	out: ERPNext does not make a Delivery Note for them. Non-stock rows are
-	not delivery work, so a service-only invoice is Delivered.
+	Delivery Note (dn_detail or delivery_note) is already delivered. Drop-ship
+	rows are left out: ERPNext does not make a Delivery Note for them.
+	Non-stock rows are not delivery work, so a service-only invoice is
+	Delivered. An invoice billed from a Sales Order is Delivered once that
+	order (or the order item) has nothing left to ship, which is the usual
+	SO → DN → SI flow: dn_detail stays empty and delivered_qty stays 0.
 	"""
+	so_delivered = _sales_order_delivered_sql("so")
 	return f"""IFNULL({alias}.update_stock, 0) = 0
 		AND IFNULL({alias}.is_return, 0) = 0
+		AND IFNULL({alias}.per_delivered, 0) < 99.999999
 		AND EXISTS (
 			SELECT 1
 			FROM `tabSales Invoice Item` sii
@@ -473,7 +490,31 @@ def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 				AND item.is_stock_item = 1
 				AND IFNULL(sii.delivered_by_supplier, 0) = 0
 				AND IFNULL(sii.dn_detail, '') = ''
+				AND IFNULL(sii.delivery_note, '') = ''
 				AND IFNULL(sii.qty, 0) - IFNULL(sii.delivered_qty, 0) > 0.000001
+				AND NOT EXISTS (
+					SELECT 1
+					FROM `tabDelivery Note Item` dni
+					INNER JOIN `tabDelivery Note` dn ON dn.name = dni.parent
+					WHERE dn.docstatus = 1
+						AND IFNULL(dn.is_return, 0) = 0
+						AND dni.si_detail = sii.name
+				)
+				AND (
+					IFNULL(sii.so_detail, '') = ''
+					OR NOT EXISTS (
+						SELECT 1
+						FROM `tabSales Order Item` soi
+						INNER JOIN `tabSales Order` so ON so.name = soi.parent
+						WHERE soi.name = sii.so_detail
+							AND so.docstatus = 1
+							AND (
+								{so_delivered}
+								OR IFNULL(soi.delivered_qty, 0)
+									>= IFNULL(soi.qty, 0) - 0.000001
+							)
+					)
+				)
 		)"""
 
 

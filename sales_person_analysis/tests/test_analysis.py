@@ -482,6 +482,162 @@ class TestAnalysisAPI(IntegrationTestCase):
 			places=2,
 		)
 
+	def test_delivery_pending_excludes_closed_orders_and_completed_invoices(self):
+		"""Closed orders and invoices whose goods already shipped are not Pending."""
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "is_stock_item": 1, "has_variants": 0},
+			["name", "item_group"],
+			as_dict=True,
+		)
+		if not item:
+			self.skipTest("Need a stock Item")
+		sp = tu.ensure_sales_person("_SPA Cov Delivery Closed")
+		posting_date = add_days(today(), -2)
+
+		closed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[sp],
+		)
+		# Close stops remaining fulfilment. ERPNext leaves delivery_status as
+		# Not Delivered when per_delivered is still 0.
+		frappe.db.set_value(
+			"Sales Order",
+			closed_order.name,
+			{
+				"status": "Closed",
+				"delivery_status": "Not Delivered",
+				"per_delivered": 0,
+				"skip_delivery_note": 0,
+			},
+		)
+
+		billed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			billed_order.name,
+			{
+				"status": "To Bill",
+				"delivery_status": "Fully Delivered",
+				"per_delivered": 100,
+				"skip_delivery_note": 0,
+			},
+		)
+
+		open_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=55,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			open_order.name,
+			{"status": "To Deliver and Bill", "delivery_status": "Not Delivered", "per_delivered": 0},
+		)
+
+		delivered_via_order = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=40,
+			sales_persons=[sp],
+		)
+		linked_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=40,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			linked_order.name,
+			{"delivery_status": "Fully Delivered", "per_delivered": 100, "status": "Completed"},
+		)
+		so_item = frappe.db.get_value("Sales Order Item", {"parent": linked_order.name}, "name")
+		si_item = frappe.db.get_value("Sales Invoice Item", {"parent": delivered_via_order.name}, "name")
+		frappe.db.set_value(
+			"Sales Invoice Item",
+			si_item,
+			{"sales_order": linked_order.name, "so_detail": so_item, "delivered_qty": 0, "dn_detail": ""},
+		)
+		frappe.db.set_value("Sales Order Item", so_item, "delivered_qty", 1)
+
+		still_pending_invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=30,
+			sales_persons=[sp],
+		)
+
+		for name, doctype in (
+			(closed_order.name, "Sales Order"),
+			(billed_order.name, "Sales Order"),
+			(open_order.name, "Sales Order"),
+			(linked_order.name, "Sales Order"),
+			(delivered_via_order.name, "Sales Invoice"),
+			(still_pending_invoice.name, "Sales Invoice"),
+		):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amount(doctype, delivery_status):
+			result = get_customer_wise_sales(
+				{"doctype": doctype, "delivery_status": delivery_status, **filters}
+			)
+			return flt(tu.amount_for_customer(result, customer) or 0)
+
+		self.assertAlmostEqual(amount("Sales Order", "Pending"), flt(open_order.base_grand_total), places=2)
+		self.assertAlmostEqual(
+			amount("Sales Order", "Delivered"),
+			flt(closed_order.base_grand_total)
+			+ flt(billed_order.base_grand_total)
+			+ flt(linked_order.base_grand_total),
+			places=2,
+		)
+
+		self.assertAlmostEqual(
+			amount("Sales Invoice", "Pending"),
+			flt(still_pending_invoice.base_grand_total),
+			places=2,
+		)
+		self.assertAlmostEqual(
+			amount("Sales Invoice", "Delivered"),
+			flt(delivered_via_order.base_grand_total),
+			places=2,
+		)
+
 	def test_pending_excludes_cancelled(self):
 		item, customer = self._require_setup()
 		sp = tu.ensure_sales_person("_SPA Cov Pending Cancel")
