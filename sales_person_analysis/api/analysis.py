@@ -44,7 +44,11 @@ Amount rules
   Pending means stock is still to deliver. Delivered means nothing is left
   to deliver (including Closed / Completed orders, and invoices whose
   linked order or Delivery Note is already done). All is both, and it is
-  the default. See _delivery_condition.
+  the default. See _delivery_condition. per_delivered, per_billed,
+  advance_paid, delivery_status, and skip_delivery_note exist only on
+  Sales Order. Sales Invoice delivery uses the invoice's own rows
+  (delivered_qty, Delivery Note links, update_stock, credit notes) and
+  reads those order columns only from a linked Sales Order.
 - Sales Order has no return document. A credit note does not change a
   submitted order's base_grand_total, so Sales Order mode is order totals only.
 - Group by Customer or Invoice without an item-group filter uses each
@@ -402,7 +406,11 @@ def _group_spec(group_by: str):
 
 
 def _payment_condition(doctype: str, status: str, alias: str = "doc") -> str | None:
-	"""SQL predicate for the payment filter. None means every submitted document."""
+	"""SQL predicate for the payment filter. None means every submitted document.
+
+	Sales Invoice uses outstanding_amount only. per_billed and advance_paid
+	are Sales Order columns and are not read here for an invoice.
+	"""
 	status = _validate_status(status)
 	if status == STATUS_ALL:
 		return None
@@ -550,18 +558,27 @@ def _sales_order_delivered_sql(alias: str = "doc") -> str:
 def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 	"""Invoice still has company stock to deliver.
 
-	update_stock and credit notes are not pending. A row created from a
-	Delivery Note (dn_detail or delivery_note) is already delivered. Drop-ship
-	rows are left out: ERPNext does not make a Delivery Note for them.
-	Non-stock rows are not delivery work, so a service-only invoice is
-	Delivered. An invoice billed from a Sales Order is Delivered once that
-	order (or the order item) has nothing left to ship, which is the usual
+	Sales Invoice has no per_delivered column (that percent lives on Sales
+	Order, and on the linked order below as so.per_delivered). Pending is
+	update_stock off, not a credit note, and a stock row whose qty is still
+	above delivered_qty. ERPNext's status updater writes that delivered_qty
+	from Delivery Note Item.si_detail, so a parent-level against_sales_invoice
+	match is not used: one delivered line must not mark the whole invoice
+	delivered.
+
+	A row created from a Delivery Note (dn_detail or delivery_note) is
+	already delivered, as is a row a submitted Delivery Note item points at
+	(si_detail). Drop-ship rows are left out: ERPNext does not make a
+	Delivery Note for them. Non-stock rows are not delivery work, so a
+	service-only invoice is Delivered. An update_stock invoice is Delivered
+	because the stock move happens on submit. A credit note is Delivered.
+	An invoice billed from a Sales Order is Delivered once that order (or
+	the order item) has nothing left to ship, which is the usual
 	SO → DN → SI flow: dn_detail stays empty and delivered_qty stays 0.
 	"""
 	so_delivered = _sales_order_delivered_sql("so")
 	return f"""IFNULL({alias}.update_stock, 0) = 0
 		AND IFNULL({alias}.is_return, 0) = 0
-		AND IFNULL({alias}.per_delivered, 0) < 99.999999
 		AND EXISTS (
 			SELECT 1
 			FROM `tabSales Invoice Item` sii
