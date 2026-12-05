@@ -3,6 +3,7 @@
 
 from unittest.mock import patch
 
+import frappe
 from frappe.tests import UnitTestCase
 from frappe.utils import flt
 
@@ -295,18 +296,27 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("delivery_note", pending_sql)
 		self.assertIn("so_detail", pending_sql)
 		self.assertIn("si_detail", pending_sql)
-		self.assertIn("per_delivered", pending_sql)
+		self.assertIn("so.per_delivered", pending_sql)
+		self.assertNotIn("doc.per_delivered", pending_sql)
+		self.assertNotIn("doc.per_billed", pending_sql)
+		self.assertNotIn("doc.advance_paid", pending_sql)
+		self.assertNotIn("against_sales_invoice", pending_sql)
 		self.assertIn("is_return", pending_sql)
 		self.assertIn("tabSales Order", pending_sql)
 		self.assertIn("tabDelivery Note", pending_sql)
 		self.assertNotIn("outstanding_amount", pending_sql)
+		self._assert_no_order_columns_on_alias(pending_sql, "doc")
+		self._assert_no_order_columns_on_alias(delivered_sql, "doc")
+		self.assertIn("so.per_delivered", delivered_sql)
 		self.assertTrue(delivered_sql.strip().count("NOT") >= 1)
 		self.assertIn("update_stock", delivered_sql)
 
 		so_pending = analysis_mod._delivery_condition("Sales Order", "Pending")
-		self.assertIn("delivery_status", so_pending)
-		self.assertIn("per_delivered", so_pending)
-		self.assertIn("skip_delivery_note", so_pending)
+		self.assertIn("doc.delivery_status", so_pending)
+		self.assertIn("doc.per_delivered", so_pending)
+		self.assertIn("doc.skip_delivery_note", so_pending)
+		self.assertNotIn("doc.per_billed", so_pending)
+		self.assertNotIn("doc.advance_paid", so_pending)
 		self.assertIn("status IN ('Closed', 'Completed', 'To Bill')", so_pending)
 		self.assertIn("NOT", so_pending)
 		so_delivered = analysis_mod._delivery_condition("Sales Order", "Delivered")
@@ -315,6 +325,107 @@ class TestApiHelpers(UnitTestCase):
 		self.assertNotIn("NOT", so_delivered)
 		self.assertNotIn("To Deliver and Bill", so_delivered)
 		self.assertIsNone(analysis_mod._delivery_condition("Sales Invoice", "All"))
+
+	def test_sales_invoice_delivery_filter_sql_is_executable(self):
+		"""Count and year queries for the reported filters must parse on MariaDB.
+
+		The production failure was Unknown column 'doc.per_delivered' on
+		Sales Invoice. per_delivered stays on the linked Sales Order only.
+		"""
+		invoice_cases = (
+			("Pending", "Pending"),
+			("Pending", "Delivered"),
+			("Paid", "Pending"),
+			("Paid", "Delivered"),
+			("All", "Pending"),
+			("All", "Delivered"),
+			("Pending", "All"),
+			("All", "All"),
+		)
+		meta = DOCTYPE_META["Sales Invoice"]
+		for status, delivery_status in invoice_cases:
+			conditions, values = analysis_mod._base_conditions(
+				"Sales Invoice",
+				"Co",
+				meta,
+				year=2026,
+				month_nums=None,
+				weeks=[],
+				sales_persons=[],
+				status=status,
+				delivery_status=delivery_status,
+			)
+			where_sql = " AND ".join(conditions)
+			self._assert_no_order_columns_on_alias(where_sql, "doc")
+			if delivery_status != "All":
+				self.assertIn("sii.delivered_qty", where_sql)
+				self.assertIn("sii.qty", where_sql)
+				self.assertIn("dni.si_detail", where_sql)
+				self.assertIn("so.per_delivered", where_sql)
+				self.assertIn("update_stock", where_sql)
+				self.assertIn("is_return", where_sql)
+			if status != "All":
+				self.assertIn("outstanding_amount", where_sql)
+				self.assertNotIn("advance_paid", where_sql)
+			self._explain_count("Sales Invoice", "posting_date", where_sql, values)
+
+		order_meta = DOCTYPE_META["Sales Order"]
+		conditions, values = analysis_mod._base_conditions(
+			"Sales Order",
+			"Co",
+			order_meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			status="Pending",
+			delivery_status="Pending",
+		)
+		where_sql = " AND ".join(conditions)
+		self.assertIn("doc.per_delivered", where_sql)
+		self.assertIn("doc.advance_paid", where_sql)
+		self.assertIn("doc.skip_delivery_note", where_sql)
+		self.assertNotIn("doc.per_billed", where_sql)
+		self.assertIn("status = 'Closed'", where_sql)
+		self._explain_count("Sales Order", "transaction_date", where_sql, values)
+
+		invoice_payment = analysis_mod._payment_condition("Sales Invoice", "Pending")
+		self.assertIn("outstanding_amount", invoice_payment)
+		self._assert_no_order_columns_on_alias(invoice_payment, "doc")
+
+	def _assert_no_order_columns_on_alias(self, sql: str, alias: str):
+		for column in (
+			"per_delivered",
+			"per_billed",
+			"advance_paid",
+			"delivery_status",
+			"billing_status",
+			"skip_delivery_note",
+		):
+			self.assertNotIn(f"{alias}.{column}", sql)
+			self.assertNotIn(f"{alias}.`{column}`", sql)
+
+	def _explain_count(self, doctype: str, date_field: str, where_sql: str, values: dict):
+		"""Parse the customer count query and the year-list query."""
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT COUNT(*) FROM (
+				SELECT doc.customer
+				FROM `tab{doctype}` doc
+				WHERE {where_sql}
+				GROUP BY doc.customer
+			) t
+			""",
+			values,
+		)
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT DISTINCT YEAR(doc.`{date_field}`) AS y
+			FROM `tab{doctype}` doc
+			WHERE {where_sql}
+			""",
+			values,
+		)
 
 	def test_validate_delivery_status(self):
 		self.assertEqual(analysis_mod._validate_delivery_status(None), "All")

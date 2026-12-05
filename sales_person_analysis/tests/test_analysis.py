@@ -101,6 +101,16 @@ class TestAnalysisAPI(IntegrationTestCase):
 			self.assertEqual(opts["period"]["week_start"], 1)
 			self.assertTrue(opts["period"].get("week_labels"))
 
+	def test_filter_options_pending_delivery_for_both_doctypes(self):
+		"""Year list uses the same delivery predicate as the report query."""
+		if not self.company:
+			self.skipTest("No company configured")
+		for doctype in ("Sales Invoice", "Sales Order"):
+			opts = get_filter_options(doctype, status="Pending", delivery_status="Pending")
+			self.assertEqual(opts["status"], "Pending")
+			self.assertEqual(opts["delivery_status"], "Pending")
+			self.assertIn(getdate().year, opts["years"])
+
 	def test_get_period_options_whitelist(self):
 		opts = get_period_options(half="H1", quarter="Q3")
 		self.assertEqual(opts["half"], "H1")
@@ -482,6 +492,47 @@ class TestAnalysisAPI(IntegrationTestCase):
 			flt(delivered_order.base_grand_total) + flt(skip_order.base_grand_total),
 			places=2,
 		)
+
+	def test_sales_invoice_pending_delivery_filter_runs(self):
+		"""The reported Sales Invoice + delivery filter must not raise 1054.
+
+		Both the customer count query and an item-level grouping use the same
+		WHERE. Sales Order with the same filters still has to run.
+		"""
+		if not self.company:
+			self.skipTest("No company configured")
+		filters = {
+			"status": "Pending",
+			"delivery_status": "Pending",
+			"year": 2026,
+			"half": "All",
+			"quarter": "All",
+			"months": [],
+			"weeks": [],
+			"sales_persons": [],
+			"item_groups": [],
+			"page": 1,
+			"page_size": 20,
+		}
+		for doctype in ("Sales Invoice", "Sales Order"):
+			for group_by in ("Customer", "Item"):
+				result = get_customer_wise_sales({"doctype": doctype, "group_by": group_by, **filters})
+				self.assertEqual(result["doctype"], doctype)
+				self.assertEqual(result["status"], "Pending")
+				self.assertEqual(result["delivery_status"], "Pending")
+				self.assertEqual(result["group_by"], group_by)
+				self.assertIsInstance(result["rows"], list)
+				self.assertGreaterEqual(result["customer_count"], 0)
+
+		delivered_filters = {
+			**filters,
+			"doctype": "Sales Invoice",
+			"group_by": "Customer",
+			"delivery_status": "Delivered",
+		}
+		delivered = get_customer_wise_sales(delivered_filters)
+		self.assertEqual(delivered["delivery_status"], "Delivered")
+		self.assertIsInstance(delivered["rows"], list)
 
 	def test_delivery_pending_excludes_closed_orders_and_completed_invoices(self):
 		"""Closed orders and invoices whose goods already shipped are not Pending."""
