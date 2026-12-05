@@ -77,6 +77,14 @@ class TestApiHelpers(UnitTestCase):
 		)
 		self.assertEqual(rows[0]["customer_name"], "Cust One")
 		self.assertEqual(flt(rows[0]["amount"]), 10.5)
+		self.assertNotIn("payment_pending", rows[0])
+		self.assertNotIn("delivery_pending", rows[0])
+		pending_rows = analysis_mod._format_rows(
+			[frappe_dict(customer="C1", customer_name="Cust One", amount=10.5, payment_pending=4)],
+			"Customer",
+		)
+		self.assertEqual(flt(pending_rows[0]["payment_pending"]), 4)
+		self.assertNotIn("delivery_pending", pending_rows[0])
 		self.assertEqual(rows[1]["customer_name"], "C2")
 		self.assertEqual(flt(rows[1]["amount"]), 0.0)
 
@@ -189,6 +197,31 @@ class TestApiHelpers(UnitTestCase):
 		)
 		self.assertEqual(group_rows[0][0], "Item Group")
 		self.assertEqual(group_rows[1], ["Products", 9.0])
+
+	def test_excel_rows_include_pending_value_columns(self):
+		rows = analysis_mod._excel_rows(
+			{
+				"currency": "AED",
+				"rows": [
+					{
+						"customer": "C1",
+						"customer_name": "Alpha",
+						"amount": 10,
+						"payment_pending": 4,
+						"delivery_pending": 6,
+					}
+				],
+				"grand_total": 10,
+				"payment_pending_total": 4,
+				"delivery_pending_total": 6,
+			}
+		)
+		self.assertIn("Payment Pending", rows[0][2])
+		self.assertIn("Delivery Pending", rows[0][3])
+		self.assertIn("AED", rows[0][2])
+		self.assertEqual(rows[1], ["Alpha", 10.0, 4.0, 6.0])
+		self.assertEqual(rows[-1][0], "Grand Total (incl. VAT)")
+		self.assertEqual([flt(value) for value in rows[-1][1:]], [10.0, 4.0, 6.0])
 
 	def test_base_conditions_include_submitted_returns(self):
 		meta = DOCTYPE_META["Sales Invoice"]
@@ -392,6 +425,77 @@ class TestApiHelpers(UnitTestCase):
 		invoice_payment = analysis_mod._payment_condition("Sales Invoice", "Pending")
 		self.assertIn("outstanding_amount", invoice_payment)
 		self._assert_no_order_columns_on_alias(invoice_payment, "doc")
+
+	def test_pending_value_sql_follows_the_pending_chip(self):
+		"""Payment Pending and Delivery Pending are separate columns.
+
+		Sales Invoice never reads per_delivered, per_billed, or advance_paid
+		on the invoice. Those stay on the Sales Order balance and the linked order.
+		"""
+		payment = analysis_mod._payment_pending_amount_sql("Sales Invoice", False)
+		self.assertIn("outstanding_amount", payment)
+		self.assertIn("conversion_rate", payment)
+		self._assert_no_order_columns_on_alias(payment, "doc")
+
+		so_payment = analysis_mod._payment_pending_amount_sql("Sales Order", False)
+		self.assertIn("advance_paid", so_payment)
+		self.assertIn("conversion_rate", so_payment)
+		self.assertIn("si.outstanding_amount", so_payment)
+		self.assertNotIn("doc.outstanding_amount", so_payment)
+		self.assertNotIn("per_billed", so_payment)
+
+		line_payment = analysis_mod._payment_pending_amount_sql("Sales Invoice", True)
+		self.assertIn("base_grand_total", line_payment)
+		self.assertIn("outstanding_amount", line_payment)
+		self._assert_no_order_columns_on_alias(line_payment, "doc")
+
+		si_delivery = analysis_mod._delivery_pending_amount_sql("Sales Invoice", False)
+		self.assertNotIn("doc.per_delivered", si_delivery)
+		self.assertIn("so.per_delivered", si_delivery)
+		self.assertIn("item_row.delivered_qty", si_delivery)
+		self.assertIn("si_detail", si_delivery)
+		self.assertNotIn("against_sales_invoice", si_delivery)
+		self._assert_no_order_columns_on_alias(si_delivery, "doc")
+
+		so_delivery = analysis_mod._delivery_pending_amount_sql("Sales Order", False)
+		self.assertIn("doc.per_delivered", so_delivery)
+		self.assertIn("item_row.delivered_qty", so_delivery)
+
+		self.assertEqual(analysis_mod._pending_amount_exprs("Sales Invoice", "All", "All", False), [])
+		payment_only = analysis_mod._pending_amount_exprs("Sales Invoice", "Pending", "Delivered", False)
+		self.assertEqual([key for key, _sql in payment_only], ["payment_pending"])
+		delivery_only = analysis_mod._pending_amount_exprs("Sales Invoice", "Paid", "Pending", False)
+		self.assertEqual([key for key, _sql in delivery_only], ["delivery_pending"])
+
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT {payment} AS payment_pending, {si_delivery} AS delivery_pending
+			FROM `tabSales Invoice` doc
+			WHERE doc.docstatus = 1
+			""",
+			{"parenttype": "Sales Invoice"},
+		)
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT {so_payment} AS payment_pending, {so_delivery} AS delivery_pending
+			FROM `tabSales Order` doc
+			WHERE doc.docstatus = 1
+			""",
+			{"parenttype": "Sales Order"},
+		)
+		line_delivery = analysis_mod._delivery_pending_amount_sql("Sales Invoice", True)
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT SUM({line_delivery}) AS delivery_pending
+			FROM `tabSales Invoice` doc
+			INNER JOIN `tabSales Invoice Item` item_row
+				ON item_row.parent = doc.name AND item_row.parenttype = %(parenttype)s
+			INNER JOIN `tabItem` item ON item.name = item_row.item_code
+			{analysis_mod._item_tax_joins()}
+			WHERE doc.docstatus = 1
+			""",
+			{"parenttype": "Sales Invoice"},
+		)
 
 	def _assert_no_order_columns_on_alias(self, sql: str, alias: str):
 		for column in (
