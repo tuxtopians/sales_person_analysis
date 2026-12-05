@@ -102,9 +102,19 @@ class SalesPersonWiseAnalysis {
 				<div class="spa-table-body"></div>
 				<div class="spa-table-footer">
 					<div class="spa-pagination"></div>
-					<div class="spa-grand-total">
-						${__("Grand Total (incl. VAT)")}
-						<span class="spa-amount">0</span>
+					<div class="spa-totals">
+						<div class="spa-grand-total">
+							${__("Grand Total (incl. VAT)")}
+							<span class="spa-amount">0</span>
+						</div>
+						<div class="spa-grand-total spa-payment-pending-total" style="display: none">
+							${__("Payment Pending")}
+							<span class="spa-amount">0</span>
+						</div>
+						<div class="spa-grand-total spa-delivery-pending-total" style="display: none">
+							${__("Delivery Pending")}
+							<span class="spa-amount">0</span>
+						</div>
 					</div>
 				</div>
 			</div>
@@ -688,21 +698,35 @@ class SalesPersonWiseAnalysis {
 		this.$root.find(".spa-table-body").html(`<div class="spa-loading">${__("Loading...")}</div>`);
 	}
 
-	table_identity_headers(amount_label) {
+	table_identity_headers() {
 		switch (this.state.group_by) {
 			case "Invoice":
 				return [
 					this.state.doctype === "Sales Order" ? __("Order") : __("Invoice"),
 					__("Customer"),
-					amount_label,
 				];
 			case "Item":
-				return [__("Item"), amount_label];
+				return [__("Item")];
 			case "Item Group":
-				return [__("Item Group"), amount_label];
+				return [__("Item Group")];
 			default:
-				return [__("Customer"), amount_label];
+				return [__("Customer")];
 		}
+	}
+
+	money_columns(currency) {
+		// Pending value columns follow the Pending chip. All and the settled
+		// chip keep the sales amount only.
+		const with_currency = (label) =>
+			currency ? `${label} (${frappe.utils.escape_html(currency)})` : label;
+		const columns = [{ key: "amount", label: with_currency(__("Sales Amount incl. VAT")) }];
+		if (this.data.status === "Pending") {
+			columns.push({ key: "payment_pending", label: with_currency(__("Payment Pending")) });
+		}
+		if (this.data.delivery_status === "Pending") {
+			columns.push({ key: "delivery_pending", label: with_currency(__("Delivery Pending")) });
+		}
+		return columns;
 	}
 
 	table_identity_cells(row) {
@@ -747,50 +771,69 @@ class SalesPersonWiseAnalysis {
 		}
 	}
 
+	render_totals(currency) {
+		this.$root
+			.find(".spa-grand-total")
+			.first()
+			.find(".spa-amount")
+			.text(format_currency(flt(this.data.grand_total), currency));
+		const pending = [
+			[".spa-payment-pending-total", this.data.status === "Pending", this.data.payment_pending_total],
+			[
+				".spa-delivery-pending-total",
+				this.data.delivery_status === "Pending",
+				this.data.delivery_pending_total,
+			],
+		];
+		for (const [selector, visible, value] of pending) {
+			const $total = this.$root.find(selector);
+			$total.toggle(!!visible);
+			if (visible) {
+				$total.find(".spa-amount").text(format_currency(flt(value), currency));
+			}
+		}
+	}
+
 	render_table() {
 		const currency = this.data.currency || this.options.currency || "";
 		const count = cint(this.data.customer_count);
 		this.$root.find(".spa-group-title").text(this.group_title());
 		this.$root.find(".spa-count").text(this.group_count_text(count));
-		this.$root
-			.find(".spa-grand-total .spa-amount")
-			.text(format_currency(flt(this.data.grand_total), currency));
+		this.render_totals(currency);
 
 		const rows = this.data.rows || [];
-		if (!rows.length) {
-			this.$root.find(".spa-table-body").html(
-				`<div class="spa-empty">${__(
-					"No sales found for the selected filters."
-				)}</div>`
-			);
-			this.render_pagination();
-			return;
-		}
-
-		const amount_label = currency
-			? `${__("Sales Amount incl. VAT")} (${frappe.utils.escape_html(currency)})`
-			: __("Sales Amount incl. VAT");
 		const start = (cint(this.data.page) - 1) * cint(this.data.page_size || this.page_size);
-		const headers = this.table_identity_headers(amount_label);
+		const money = this.money_columns(currency);
+		const headers = this.table_identity_headers().concat(money.map((column) => column.label));
 		const header_html = headers
 			.map((label, idx) => {
-				const amount_class = idx === headers.length - 1 ? " class=\"spa-col-amount\"" : "";
+				const amount_class = idx >= headers.length - money.length ? ' class="spa-col-amount"' : "";
 				return `<th${amount_class}>${label}</th>`;
 			})
 			.join("");
 
-		const body = rows
+		const body = rows.length
+			? rows
 			.map((row, idx) => {
 				const cells = this.table_identity_cells(row)
 					.map((cell) => `<td>${cell}</td>`)
 					.join("");
+				const amounts = money
+					.map(
+						(column) =>
+							`<td class="spa-col-amount">${format_currency(flt(row[column.key]), currency)}</td>`
+					)
+					.join("");
 				return `<tr>
 					<td class="spa-col-num">${start + idx + 1}</td>
 					${cells}
-					<td class="spa-col-amount">${format_currency(flt(row.amount), currency)}</td>
+					${amounts}
 				</tr>`;
 			})
-			.join("");
+			.join("")
+			: `<tr><td class="spa-empty" colspan="${headers.length + 1}">${__(
+					"No sales found for the selected filters."
+				)}</td></tr>`;
 
 		this.$root.find(".spa-table-body").html(`
 			<div class="spa-table-wrap">
