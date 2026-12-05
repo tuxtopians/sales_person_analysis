@@ -8,6 +8,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, flt, getdate, today
 
 from sales_person_analysis.api.analysis import (
+	_sales_order_amount_due_sql,
 	export_customer_wise_sales,
 	get_customer_wise_sales,
 	get_filter_options,
@@ -740,6 +741,274 @@ class TestAnalysisAPI(IntegrationTestCase):
 			flt(settled_invoice.base_grand_total) + flt(credit.base_grand_total),
 			places=2,
 		)
+
+	def test_allocated_order_advance_is_counted_once(self):
+		"""An advance allocated to an invoice is not added again from advance_paid.
+
+		Fully allocated, partly allocated, unbilled advance, and a partly paid
+		order whose advance would have pushed the old sum over the total.
+		"""
+		item, _shared = self._require_setup()
+		sp = tu.ensure_sales_person("_SPA Cov Advance Once")
+		posting_date = add_days(today(), -2)
+
+		def payable(order) -> float:
+			rounded = flt(order.rounded_total)
+			return flt(order.grand_total) if rounded == 0 else rounded
+
+		def order_due(order_name: str) -> float:
+			row = frappe.db.sql(
+				f"""
+				SELECT {_sales_order_amount_due_sql("so")}
+				FROM `tabSales Order` so
+				WHERE so.name = %s
+				""",
+				order_name,
+			)
+			return flt(row[0][0])
+
+		def make_order(customer_label: str, rate: float):
+			customer = tu.ensure_customer(customer_label)
+			order = tu.make_so(
+				company_name=self.company,
+				customer=customer,
+				item=item.name,
+				transaction_date=posting_date,
+				qty=1,
+				rate=rate,
+				sales_persons=[sp],
+			)
+			self.addCleanup(lambda n=order.name: tu.cancel_and_delete("Sales Order", n))
+			total = payable(order)
+			self.assertGreaterEqual(total, 1)
+			return customer, order, total
+
+		def make_linked_invoice(customer: str, order, total: float):
+			invoice = tu.make_si(
+				company_name=self.company,
+				customer=customer,
+				item=item.name,
+				posting_date=posting_date,
+				qty=1,
+				rate=flt(order.items[0].rate) or 1,
+				sales_persons=[sp],
+			)
+			self.addCleanup(lambda n=invoice.name: tu.cancel_and_delete("Sales Invoice", n))
+			# Drop advances before cancel so a fake payment is not reconciled.
+			self.addCleanup(lambda n=invoice.name: frappe.db.delete("Sales Invoice Advance", {"parent": n}))
+			invoice_item = frappe.db.get_value("Sales Invoice Item", {"parent": invoice.name}, "name")
+			frappe.db.set_value("Sales Invoice Item", invoice_item, "sales_order", order.name)
+			# Keep the payment math on the order total. Tax can make the invoice
+			# total differ, which would hide whether the advance was counted once.
+			frappe.db.set_value("Sales Invoice", invoice.name, "grand_total", total)
+			return invoice
+
+		def insert_row(doctype: str, fields: dict) -> str:
+			name = frappe.generate_hash(length=10)
+			columns = [
+				"name",
+				"creation",
+				"modified",
+				"modified_by",
+				"owner",
+				"docstatus",
+				*fields.keys(),
+			]
+			values = [
+				name,
+				frappe.utils.now(),
+				frappe.utils.now(),
+				frappe.session.user,
+				frappe.session.user,
+				1,
+				*fields.values(),
+			]
+			holders = ", ".join(["%s"] * len(values))
+			col_sql = ", ".join(f"`{column}`" for column in columns)
+			frappe.db.sql(
+				f"INSERT INTO `tab{doctype}` ({col_sql}) VALUES ({holders})",
+				tuple(values),
+			)
+			self.addCleanup(lambda n=name, dt=doctype: frappe.db.delete(dt, {"name": n}))
+			return name
+
+		def payment_against_order(order_name: str, *, voucher: str, allocated: float) -> str:
+			"""Submitted payment whose reference still names this Sales Order."""
+			return insert_row(
+				"Payment Entry Reference",
+				{
+					"parent": voucher,
+					"parentfield": "references",
+					"parenttype": "Payment Entry",
+					"idx": 1,
+					"reference_doctype": "Sales Order",
+					"reference_name": order_name,
+					"allocated_amount": allocated,
+				},
+			)
+
+		def payment_allocated_to_invoice(order_name: str, invoice_name: str, voucher: str, allocated: float):
+			insert_row(
+				"Payment Entry Reference",
+				{
+					"parent": voucher,
+					"parentfield": "references",
+					"parenttype": "Payment Entry",
+					"idx": 1,
+					"reference_doctype": "Sales Invoice",
+					"reference_name": invoice_name,
+					"allocated_amount": allocated,
+					"advance_voucher_type": "Sales Order",
+					"advance_voucher_no": order_name,
+				},
+			)
+
+		def advance_row(invoice_name: str, reference_type: str, reference_name: str, allocated: float):
+			insert_row(
+				"Sales Invoice Advance",
+				{
+					"parent": invoice_name,
+					"parentfield": "advances",
+					"parenttype": "Sales Invoice",
+					"idx": 1,
+					"reference_type": reference_type,
+					"reference_name": reference_name,
+					"advance_amount": allocated,
+					"allocated_amount": allocated,
+				},
+			)
+
+		full_customer, full_order, full_total = make_order("_SPA Adv Full", 500)
+		full_invoice = make_linked_invoice(full_customer, full_order, full_total)
+		frappe.db.set_value("Sales Order", full_order.name, "advance_paid", full_total)
+		frappe.db.set_value("Sales Invoice", full_invoice.name, "outstanding_amount", 0)
+		full_payment = insert_row(
+			"Payment Entry",
+			{"payment_type": "Receive", "posting_date": posting_date, "party": full_customer},
+		)
+		payment_allocated_to_invoice(full_order.name, full_invoice.name, full_payment, full_total)
+		advance_row(full_invoice.name, "Payment Entry", full_payment, full_total)
+
+		part_customer, part_order, part_total = make_order("_SPA Adv Partial", 400)
+		part_invoice = make_linked_invoice(part_customer, part_order, part_total)
+		part_advance = flt(part_total * 0.4, 2)
+		part_allocated = flt(part_advance / 2, 2)
+		part_other = flt(part_advance / 4, 2)
+		part_outstanding = flt(part_total - part_allocated - part_other, 2)
+		self.assertGreater(part_outstanding, 0)
+		frappe.db.set_value("Sales Order", part_order.name, "advance_paid", part_advance)
+		frappe.db.set_value("Sales Invoice", part_invoice.name, "outstanding_amount", part_outstanding)
+		part_journal = insert_row("Journal Entry", {"posting_date": posting_date, "voucher_type": "Journal Entry"})
+		insert_row(
+			"Journal Entry Account",
+			{
+				"parent": part_journal,
+				"parentfield": "accounts",
+				"parenttype": "Journal Entry",
+				"idx": 1,
+				"reference_type": "Sales Order",
+				"reference_name": part_order.name,
+			},
+		)
+		insert_row(
+			"Journal Entry Account",
+			{
+				"parent": part_journal,
+				"parentfield": "accounts",
+				"parenttype": "Journal Entry",
+				"idx": 2,
+				"reference_type": "Sales Invoice",
+				"reference_name": part_invoice.name,
+				"advance_voucher_type": "Sales Order",
+				"advance_voucher_no": part_order.name,
+			},
+		)
+		advance_row(part_invoice.name, "Journal Entry", part_journal, part_allocated)
+		other_payment = insert_row(
+			"Payment Entry",
+			{"payment_type": "Receive", "posting_date": posting_date, "party": part_customer},
+		)
+		insert_row(
+			"Payment Entry Reference",
+			{
+				"parent": other_payment,
+				"parentfield": "references",
+				"parenttype": "Payment Entry",
+				"idx": 1,
+				"reference_doctype": "Sales Invoice",
+				"reference_name": part_invoice.name,
+				"allocated_amount": part_other,
+			},
+		)
+		advance_row(part_invoice.name, "Payment Entry", other_payment, part_other)
+
+		open_customer, open_order, open_total = make_order("_SPA Adv Unbilled", 300)
+		open_advance = flt(open_total * 0.25, 2)
+		self.assertGreater(open_total - open_advance, 0)
+		frappe.db.set_value("Sales Order", open_order.name, "advance_paid", open_advance)
+
+		short_customer, short_order, short_total = make_order("_SPA Adv Partly Paid", 200)
+		short_invoice = make_linked_invoice(short_customer, short_order, short_total)
+		short_advance = flt(short_total * 0.6, 2)
+		if short_advance * 2 < short_total:
+			short_advance = flt(short_advance + 0.01, 2)
+		short_outstanding = flt(short_total - short_advance, 2)
+		self.assertGreater(short_outstanding, 0)
+		self.assertLess(short_advance, short_total)
+		# Old rule: advance_paid plus invoice collections covers the order.
+		self.assertLessEqual(short_total - (short_advance + (short_total - short_outstanding)), 0)
+		frappe.db.set_value("Sales Order", short_order.name, "advance_paid", short_advance)
+		frappe.db.set_value("Sales Invoice", short_invoice.name, "outstanding_amount", short_outstanding)
+		short_payment = insert_row(
+			"Payment Entry",
+			{"payment_type": "Receive", "posting_date": posting_date, "party": short_customer},
+		)
+		payment_against_order(short_order.name, voucher=short_payment, allocated=short_advance)
+		advance_row(short_invoice.name, "Payment Entry", short_payment, short_advance)
+
+		self.assertAlmostEqual(order_due(full_order.name), 0, places=2)
+		self.assertAlmostEqual(
+			order_due(part_order.name),
+			part_total - part_advance - part_other,
+			places=2,
+		)
+		self.assertAlmostEqual(order_due(open_order.name), open_total - open_advance, places=2)
+		self.assertAlmostEqual(order_due(short_order.name), short_outstanding, places=2)
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amounts(status: str) -> dict:
+			result = get_customer_wise_sales({"doctype": "Sales Order", "status": status, **filters})
+			self.assertEqual(result["status"], status)
+			return {row["customer"]: flt(row["amount"]) for row in result["rows"]}
+
+		paid = amounts("Paid")
+		pending = amounts("Pending")
+		everyone = amounts("All")
+
+		orders = {
+			full_customer: full_order,
+			part_customer: part_order,
+			open_customer: open_order,
+			short_customer: short_order,
+		}
+		self.assertAlmostEqual(paid[full_customer], flt(full_order.base_grand_total), places=2)
+		self.assertNotIn(full_customer, pending)
+		for customer in (part_customer, open_customer, short_customer):
+			self.assertNotIn(customer, paid)
+			self.assertAlmostEqual(pending[customer], flt(orders[customer].base_grand_total), places=2)
+		for customer, order in orders.items():
+			self.assertAlmostEqual(everyone[customer], flt(order.base_grand_total), places=2)
+			self.assertAlmostEqual(
+				flt(paid.get(customer, 0)) + flt(pending.get(customer, 0)),
+				everyone[customer],
+				places=2,
+			)
 
 	def test_pending_excludes_cancelled(self):
 		item, customer = self._require_setup()

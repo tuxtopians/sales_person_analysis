@@ -29,13 +29,17 @@ Amount rules
   own posting_date. Drafts and cancelled credit notes stay out.
 - Payment status filters submitted documents only. Pending means money is
   still due: a Sales Invoice with outstanding_amount > 0, or a Sales Order
-  whose order total is not covered by advance_paid plus payments on linked
-  submitted invoices. Paid means nothing is left to collect. All is both,
-  and it is the default. A credit note has no amount left to collect, so it
-  is Paid, not Pending. Closed Sales Orders are Paid, not Pending: closing
-  stops collection on this report. A credit note linked to an order is not
-  treated as money still owed, so a settled invoice plus return does not
-  keep the order Pending. Cancelled documents are never included.
+  whose order total is not covered by payments on linked submitted invoices
+  plus only the part of advance_paid that has not already been allocated to
+  those invoices. Allocating an advance onto an invoice reduces the invoice
+  outstanding and leaves advance_paid in place, so that slice is counted
+  with the invoice and is not added again. Paid means nothing is left to
+  collect. All is both, and it is the default. A credit note has no amount
+  left to collect, so it is Paid, not Pending. Closed Sales Orders are Paid,
+  not Pending: closing stops collection on this report. A credit note linked
+  to an order is not treated as money still owed, so a settled invoice plus
+  return does not keep the order Pending. Cancelled documents are never
+  included.
 - Delivery status is a separate filter on the same submitted documents.
   Pending means stock is still to deliver. Delivered means nothing is left
   to deliver (including Closed / Completed orders, and invoices whose
@@ -419,27 +423,94 @@ def _payment_condition(doctype: str, status: str, alias: str = "doc") -> str | N
 def _sales_order_amount_due_sql(alias: str = "doc") -> str:
 	"""Order total still to collect, in the order's currency.
 
-	advance_paid is what is still allocated to the order. After an advance
-	moves onto a Sales Invoice, ERPNext drops it from advance_paid and reduces
-	that invoice's outstanding_amount, so the two are added. Credit notes are
-	left out: their negative grand_total would otherwise look like money still
-	owed after the original invoice is settled.
+	Collected is payments on linked submitted invoices (grand_total minus
+	outstanding_amount) plus the order advance that has not been allocated
+	to those invoices. ERPNext keeps advance_paid after the advance is
+	allocated: the Advance Payment Ledger still points at the order, and the
+	invoice outstanding drops by the allocated amount. Adding advance_paid
+	on top of the invoice payment counts that money twice. The allocated
+	slice is the Sales Invoice Advance row whose Payment Entry or Journal
+	Entry still references this order, and it is subtracted from advance_paid.
+	The difference is not clamped. Credit notes are left out: their negative
+	grand_total would otherwise look like money still owed after the original
+	invoice is settled.
 	"""
 	order_total = (
 		f"CASE WHEN IFNULL({alias}.rounded_total, 0) = 0 "
 		f"THEN IFNULL({alias}.grand_total, 0) ELSE {alias}.rounded_total END"
 	)
-	collected = f"""IFNULL({alias}.advance_paid, 0) + IFNULL((
-		SELECT SUM(IFNULL(si.grand_total, 0) - IFNULL(si.outstanding_amount, 0))
-		FROM `tabSales Invoice` si
-		WHERE si.docstatus = 1
+	# Submitted, non-return invoices billed from this order. One invoice once.
+	linked_si = f"""si.docstatus = 1
 			AND IFNULL(si.is_return, 0) = 0
 			AND EXISTS (
 				SELECT 1 FROM `tabSales Invoice Item` sii
 				WHERE sii.parent = si.name
 					AND sii.sales_order = {alias}.name
+			)"""
+	invoice_collections = f"""IFNULL((
+		SELECT SUM(IFNULL(si.grand_total, 0) - IFNULL(si.outstanding_amount, 0))
+		FROM `tabSales Invoice` si
+		WHERE {linked_si}
+	), 0)"""
+	# Advance rows on those invoices whose payment was taken against this order.
+	# After reconciliation the payment reference points at the invoice and keeps
+	# advance_voucher_* on the order, or a remainder row still references the order.
+	allocated_to_invoices = f"""IFNULL((
+		SELECT SUM(IFNULL(sia.allocated_amount, 0))
+		FROM `tabSales Invoice Advance` sia
+		INNER JOIN `tabSales Invoice` si ON si.name = sia.parent
+		WHERE sia.parenttype = 'Sales Invoice'
+			AND {linked_si}
+			AND (
+				(
+					sia.reference_type = 'Payment Entry'
+					AND EXISTS (
+						SELECT 1
+						FROM `tabPayment Entry Reference` per
+						INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
+						WHERE per.parent = sia.reference_name
+							AND per.parenttype = 'Payment Entry'
+							AND pe.docstatus = 1
+							AND (
+								(
+									per.advance_voucher_type = 'Sales Order'
+									AND per.advance_voucher_no = {alias}.name
+								)
+								OR (
+									per.reference_doctype = 'Sales Order'
+									AND per.reference_name = {alias}.name
+								)
+							)
+					)
+				)
+				OR (
+					sia.reference_type = 'Journal Entry'
+					AND EXISTS (
+						SELECT 1
+						FROM `tabJournal Entry Account` jea
+						INNER JOIN `tabJournal Entry` je ON je.name = jea.parent
+						WHERE jea.parent = sia.reference_name
+							AND jea.parenttype = 'Journal Entry'
+							AND je.docstatus = 1
+							AND (
+								(
+									jea.advance_voucher_type = 'Sales Order'
+									AND jea.advance_voucher_no = {alias}.name
+								)
+								OR (
+									jea.reference_type = 'Sales Order'
+									AND jea.reference_name = {alias}.name
+								)
+							)
+					)
+				)
 			)
 	), 0)"""
+	# Unallocated advance can be negative when the books allocated more than
+	# advance_paid. Leave that visible. Do not clamp it to zero or to the order.
+	collected = (
+		f"(IFNULL({alias}.advance_paid, 0) - ({allocated_to_invoices})) + ({invoice_collections})"
+	)
 	return f"(({order_total}) - ({collected}))"
 
 
