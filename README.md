@@ -35,7 +35,7 @@ Sales Invoice mode includes submitted credit notes (`is_return` = 1, docstatus S
 
 **Payment** and **Delivery** sit on the same row as Sales Invoice and Sales Order. Each filter is All, then the settled value, then Pending. All is the default for both.
 
-Payment filters submitted documents by what the customer still owes. Pending is unpaid or only partly paid. Paid is fully settled. A Sales Invoice is pending while `outstanding_amount` is greater than zero. A Sales Order is pending while its total is not covered by `advance_paid` plus payments on linked submitted invoices. A credit note has nothing left to collect, so it is Paid. Drafts and cancelled documents stay out of every mode. The year list follows the selected payment and delivery filters.
+Payment filters submitted documents by what the customer still owes. Pending is unpaid or only partly paid. Paid is fully settled. A Sales Invoice is pending while `outstanding_amount` is greater than zero. A Sales Order is pending while its total is not covered by `advance_paid` plus payments on linked submitted invoices. Closed orders are Paid, not Pending. A credit note against a linked invoice is ignored when measuring what the order still owes, so a settled invoice plus return does not keep the order Pending. A credit note itself has nothing left to collect, so it is Paid. Drafts and cancelled documents stay out of every mode. The year list follows the selected payment and delivery filters.
 
 Delivery filters the same submitted documents by what is still to ship. Pending means stock is still to deliver. Delivered means nothing is left to deliver.
 
