@@ -247,9 +247,14 @@ class TestApiHelpers(UnitTestCase):
 		so_pending = analysis_mod._payment_condition("Sales Order", "Pending")
 		self.assertIn("advance_paid", so_pending)
 		self.assertIn("sales_order", so_pending)
+		self.assertIn("is_return", so_pending)
+		self.assertIn("status = 'Closed'", so_pending)
+		self.assertIn("NOT", so_pending)
 		self.assertIn("> 0", so_pending)
 		so_paid = analysis_mod._payment_condition("Sales Order", "Paid")
+		self.assertIn("status = 'Closed'", so_paid)
 		self.assertIn("<= 0", so_paid)
+		self.assertNotIn("NOT", so_paid)
 		self.assertIsNone(analysis_mod._payment_condition("Sales Invoice", "All"))
 
 	def test_delivery_conditions(self):

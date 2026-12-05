@@ -638,6 +638,109 @@ class TestAnalysisAPI(IntegrationTestCase):
 			places=2,
 		)
 
+	def test_payment_pending_excludes_closed_orders_and_credit_notes(self):
+		"""Closed orders and settled orders with a return are not Payment Pending."""
+		item, customer = self._require_setup()
+		sp = tu.ensure_sales_person("_SPA Cov Payment Closed Return")
+		posting_date = add_days(today(), -2)
+
+		closed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value("Sales Order", closed_order.name, "status", "Closed")
+
+		returned_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+		)
+		settled_invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+		)
+		invoice_item = frappe.db.get_value("Sales Invoice Item", {"parent": settled_invoice.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", invoice_item, "sales_order", returned_order.name)
+		# Return after the invoice is linked so the credit note copies sales_order.
+		# Settled outstanding plus a negative credit-note total used to make the
+		# order look unpaid.
+		frappe.db.set_value("Sales Invoice", settled_invoice.name, "outstanding_amount", 0)
+		credit = tu.make_return_against(
+			settled_invoice.name,
+			posting_date=posting_date,
+			sales_persons=[sp],
+		)
+		credit_item = frappe.db.get_value("Sales Invoice Item", {"parent": credit.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", credit_item, "sales_order", returned_order.name)
+		frappe.db.set_value("Sales Invoice", settled_invoice.name, "outstanding_amount", 0)
+		frappe.db.set_value("Sales Invoice", credit.name, "outstanding_amount", 0)
+
+		open_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=55,
+			sales_persons=[sp],
+		)
+
+		for name, doctype in (
+			(closed_order.name, "Sales Order"),
+			(returned_order.name, "Sales Order"),
+			(open_order.name, "Sales Order"),
+			(settled_invoice.name, "Sales Invoice"),
+			(credit.name, "Sales Invoice"),
+		):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amount(doctype, status):
+			result = get_customer_wise_sales({"doctype": doctype, "status": status, **filters})
+			return flt(tu.amount_for_customer(result, customer) or 0)
+
+		self.assertAlmostEqual(amount("Sales Order", "Pending"), flt(open_order.base_grand_total), places=2)
+		self.assertAlmostEqual(
+			amount("Sales Order", "Paid"),
+			flt(closed_order.base_grand_total) + flt(returned_order.base_grand_total),
+			places=2,
+		)
+		self.assertAlmostEqual(
+			amount("Sales Order", "All"),
+			flt(open_order.base_grand_total)
+			+ flt(closed_order.base_grand_total)
+			+ flt(returned_order.base_grand_total),
+			places=2,
+		)
+		# Credit notes stay Paid in Sales Invoice mode; they must not drag
+		# the linked order back into Pending.
+		self.assertAlmostEqual(amount("Sales Invoice", "Pending"), 0, places=2)
+		self.assertAlmostEqual(
+			amount("Sales Invoice", "Paid"),
+			flt(settled_invoice.base_grand_total) + flt(credit.base_grand_total),
+			places=2,
+		)
+
 	def test_pending_excludes_cancelled(self):
 		item, customer = self._require_setup()
 		sp = tu.ensure_sales_person("_SPA Cov Pending Cancel")

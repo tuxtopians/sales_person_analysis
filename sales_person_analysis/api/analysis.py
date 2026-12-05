@@ -32,7 +32,10 @@ Amount rules
   whose order total is not covered by advance_paid plus payments on linked
   submitted invoices. Paid means nothing is left to collect. All is both,
   and it is the default. A credit note has no amount left to collect, so it
-  is Paid, not Pending. Cancelled documents are never included.
+  is Paid, not Pending. Closed Sales Orders are Paid, not Pending: closing
+  stops collection on this report. A credit note linked to an order is not
+  treated as money still owed, so a settled invoice plus return does not
+  keep the order Pending. Cancelled documents are never included.
 - Delivery status is a separate filter on the same submitted documents.
   Pending means stock is still to deliver. Delivered means nothing is left
   to deliver (including Closed / Completed orders, and invoices whose
@@ -402,11 +405,15 @@ def _payment_condition(doctype: str, status: str, alias: str = "doc") -> str | N
 	if doctype == "Sales Invoice":
 		compare = ">" if status == STATUS_PENDING else "<="
 		return f"IFNULL({alias}.outstanding_amount, 0) {compare} 0"
+	# Closing a Sales Order stops remaining work. It must not stay Pending
+	# even when amount_due is still positive (returns, unbilled qty).
+	closed = f"{alias}.status = 'Closed'"
 	due = _sales_order_amount_due_sql(alias)
-	compare = ">" if status == STATUS_PENDING else "<="
-	if status not in (STATUS_PENDING, STATUS_PAID):
-		return None
-	return f"{due} {compare} 0"
+	if status == STATUS_PENDING:
+		return f"(NOT ({closed}) AND {due} > 0)"
+	if status == STATUS_PAID:
+		return f"({closed} OR {due} <= 0)"
+	return None
 
 
 def _sales_order_amount_due_sql(alias: str = "doc") -> str:
@@ -414,8 +421,9 @@ def _sales_order_amount_due_sql(alias: str = "doc") -> str:
 
 	advance_paid is what is still allocated to the order. After an advance
 	moves onto a Sales Invoice, ERPNext drops it from advance_paid and reduces
-	that invoice's outstanding_amount, so the two are added. A linked credit
-	note reduces the collected amount because its grand_total is negative.
+	that invoice's outstanding_amount, so the two are added. Credit notes are
+	left out: their negative grand_total would otherwise look like money still
+	owed after the original invoice is settled.
 	"""
 	order_total = (
 		f"CASE WHEN IFNULL({alias}.rounded_total, 0) = 0 "
@@ -425,6 +433,7 @@ def _sales_order_amount_due_sql(alias: str = "doc") -> str:
 		SELECT SUM(IFNULL(si.grand_total, 0) - IFNULL(si.outstanding_amount, 0))
 		FROM `tabSales Invoice` si
 		WHERE si.docstatus = 1
+			AND IFNULL(si.is_return, 0) = 0
 			AND EXISTS (
 				SELECT 1 FROM `tabSales Invoice Item` sii
 				WHERE sii.parent = si.name
