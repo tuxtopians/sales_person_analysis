@@ -580,13 +580,15 @@ class TestAnalysisAPI(IntegrationTestCase):
 			rate=80,
 			sales_persons=[sp],
 		)
-		# Half shipped. ERPNext stores that percent on the order; the column
-		# follows per_delivered, not a raw delivered_qty that bundles leave at 0.
+		# Half the line qty is still to ship. per_delivered stays 0 so the
+		# column has to use the line, not a percent of the order.
 		frappe.db.set_value(
 			"Sales Order",
 			order.name,
-			{"delivery_status": "Partly Delivered", "per_delivered": 50, "skip_delivery_note": 0},
+			{"delivery_status": "Partly Delivered", "per_delivered": 0, "skip_delivery_note": 0},
 		)
+		order_item = frappe.db.get_value("Sales Order Item", {"parent": order.name}, "name")
+		frappe.db.set_value("Sales Order Item", order_item, "delivered_qty", 1)
 		order.reload()
 
 		for name, doctype in ((invoice.name, "Sales Invoice"), (order.name, "Sales Order")):
@@ -649,11 +651,105 @@ class TestAnalysisAPI(IntegrationTestCase):
 		self.assertAlmostEqual(row_for(order_ship)["delivery_pending"], order_delivery, places=2)
 		self.assertAlmostEqual(order_ship["delivery_pending_total"], order_delivery, places=2)
 
-	def test_sales_order_delivery_pending_keeps_full_total_when_nothing_is_delivered(self):
-		"""A pending order with per_delivered 0 shows its sales total, not zero.
+	def test_delivery_pending_totals_only_undelivered_lines(self):
+		"""Delivered lines drop out. The column is the remaining lines' value."""
+		if not self.company:
+			self.skipTest("No company configured")
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "is_stock_item": 1, "has_variants": 0},
+			"name",
+		)
+		if not item:
+			self.skipTest("Need a stock Item")
+		sp = tu.ensure_sales_person("_SPA Undelivered Lines")
+		posting_date = add_days(today(), -2)
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=1,
+			rate=100000,
+			sales_persons=[sp],
+			extra_items=[{"item_code": item, "qty": 1, "rate": 30500}],
+		)
+		invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			posting_date=posting_date,
+			qty=1,
+			rate=80000,
+			sales_persons=[sp],
+			extra_items=[{"item_code": item, "qty": 1, "rate": 20000}],
+		)
+		order_lines = frappe.get_all(
+			"Sales Order Item",
+			filters={"parent": order.name},
+			fields=["name", "item_code", "qty"],
+			order_by="idx asc",
+		)
+		invoice_lines = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parent": invoice.name},
+			fields=["name", "item_code", "qty"],
+			order_by="idx asc",
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{"delivery_status": "Partly Delivered", "per_delivered": 50, "skip_delivery_note": 0},
+		)
+		frappe.db.set_value("Sales Order Item", order_lines[0].name, "delivered_qty", order_lines[0].qty)
+		frappe.db.set_value("Sales Invoice Item", invoice_lines[0].name, "delivered_qty", invoice_lines[0].qty)
+		order.reload()
+		invoice.reload()
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", order.name))
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", invoice.name))
 
-		Non-stock and product-bundle rows leave delivered_qty at 0. The order
-		still belongs on Delivery Pending, and the column must not drop the value.
+		def pending(doctype):
+			return get_customer_wise_sales(
+				{
+					"doctype": doctype,
+					"delivery_status": "Pending",
+					"year": getdate(posting_date).year,
+					"sales_persons": [sp],
+					"page": 1,
+					"page_size": 20,
+				}
+			)
+
+		def open_line_value(doc, row_name: str) -> float:
+			item_doctype = "Sales Invoice Item" if doc.doctype == "Sales Invoice" else "Sales Order Item"
+			net = frappe.db.get_value(item_doctype, row_name, "base_net_amount")
+			return inclusive_line_amount(
+				net,
+				tu.customer_tax_amount(doc.name, doc.doctype, row_name),
+				doc.base_net_total,
+				tu.customer_tax_amount(doc.name, doc.doctype),
+				doc.base_grand_total,
+			)
+
+		order_result = pending("Sales Order")
+		order_row = next(row for row in order_result["rows"] if row["customer"] == customer)
+		open_order_line = open_line_value(order, order_lines[1].name)
+		self.assertAlmostEqual(order_row["delivery_pending"], open_order_line, places=2)
+		self.assertLess(order_row["delivery_pending"], flt(order.base_grand_total))
+		self.assertNotAlmostEqual(order_row["delivery_pending"], flt(order.base_grand_total) / 2, places=2)
+
+		invoice_result = pending("Sales Invoice")
+		invoice_row = next(row for row in invoice_result["rows"] if row["customer"] == customer)
+		open_invoice_line = open_line_value(invoice, invoice_lines[1].name)
+		self.assertAlmostEqual(invoice_row["delivery_pending"], open_invoice_line, places=2)
+		self.assertLess(invoice_row["delivery_pending"], flt(invoice.base_grand_total))
+
+	def test_sales_order_delivery_pending_keeps_full_total_when_nothing_is_delivered(self):
+		"""A pending non-stock order line with nothing delivered keeps its line value.
+
+		Bundles and non-stock rows are still order lines. delivered_qty at 0
+		means the whole line is still to ship.
 		"""
 		if not self.company:
 			self.skipTest("No company configured")

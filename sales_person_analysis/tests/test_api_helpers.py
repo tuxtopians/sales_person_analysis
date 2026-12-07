@@ -459,12 +459,12 @@ class TestApiHelpers(UnitTestCase):
 
 		so_delivery = analysis_mod._delivery_pending_amount_sql("Sales Order", False)
 		self.assertIn("doc.per_delivered", so_delivery)
-		self.assertIn("doc.base_grand_total", so_delivery)
+		self.assertIn("item_row.delivered_qty", so_delivery)
+		self.assertIn("item_row.base_net_amount", so_delivery)
 		self.assertNotIn("is_stock_item", so_delivery)
-		self.assertNotIn("item_row.delivered_qty", so_delivery)
 		so_line = analysis_mod._delivery_pending_amount_sql("Sales Order", True)
-		self.assertIn("doc.per_delivered", so_line)
-		self.assertIn("doc.base_grand_total", so_line)
+		self.assertIn("item_row.delivered_qty", so_line)
+		self.assertIn("item_row.base_net_amount", so_line)
 
 		self.assertEqual(analysis_mod._pending_amount_exprs("Sales Invoice", "All", "All", False), [])
 		payment_only = analysis_mod._pending_amount_exprs("Sales Invoice", "Pending", "Delivered", False)
