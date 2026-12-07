@@ -312,6 +312,7 @@ def make_so(
 	qty: float = 1,
 	rate: float = 100,
 	sales_persons: list[str] | None = None,
+	extra_items: list[dict] | None = None,
 	submit: bool = True,
 ):
 	from unittest.mock import patch
@@ -322,6 +323,10 @@ def make_so(
 	so.transaction_date = transaction_date
 	so.delivery_date = transaction_date
 	so.append("items", {"item_code": item, "qty": qty, "rate": rate, "delivery_date": transaction_date})
+	for row in extra_items or []:
+		line = dict(row)
+		line.setdefault("delivery_date", transaction_date)
+		so.append("items", line)
 	if sales_persons:
 		pct = flt(100 / len(sales_persons))
 		for sp in sales_persons:

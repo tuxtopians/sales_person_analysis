@@ -51,13 +51,13 @@ Amount rules
   reads those order columns only from a linked Sales Order.
 - Clicking Payment Pending adds a Payment Pending column: the company-currency
   amount still to collect (invoice outstanding, or the order balance). Clicking
-  Delivery Pending adds a Delivery Pending column. For a Sales Order that is
-  the VAT-inclusive total times the share ERPNext has not marked delivered
-  (100 - per_delivered). A pending order with per_delivered at 0 keeps its
-  full total; product bundles and non-stock rows must not zero the column.
-  For a Sales Invoice it is the VAT-inclusive value of stock rows still to
-  ship. All and the settled chips leave those columns off. The sales amount
-  column stays the document total either way.
+  Delivery Pending adds a Delivery Pending column: the VAT-inclusive value of
+  the lines that are still not delivered, totalled. A Sales Order line counts
+  while its delivered_qty is below qty, including bundles and non-stock rows.
+  A partly shipped line contributes only the undelivered share of that line.
+  A Sales Invoice line counts when it is still company stock to ship. All and
+  the settled chips leave those columns off. The sales amount column stays
+  the document total either way.
 - Sales Order has no return document. A credit note does not change a
   submitted order's base_grand_total, so Sales Order mode is order totals only.
 - Group by Customer or Invoice without an item-group filter uses each
@@ -663,10 +663,13 @@ def _si_line_awaiting_delivery_sql(doc_alias: str = "doc", row_alias: str = "sii
 
 
 def _so_line_awaiting_delivery_sql(doc_alias: str = "doc", row_alias: str = "item_row") -> str:
-	"""One Sales Order row that still has company stock to ship."""
+	"""One Sales Order row that still has quantity to ship.
+
+	Bundles and non-stock rows are included. ERPNext records what has already
+	shipped on delivered_qty. A closed or fully delivered order contributes
+	nothing even when a line qty was left behind.
+	"""
 	return f"""NOT {_sales_order_delivered_sql(doc_alias)}
-		AND item.is_stock_item = 1
-		AND IFNULL({row_alias}.delivered_by_supplier, 0) = 0
 		AND IFNULL({row_alias}.qty, 0) - IFNULL({row_alias}.delivered_qty, 0) > 0.000001"""
 
 
@@ -729,7 +732,11 @@ def _undelivered_fraction_sql(row_alias: str = "item_row") -> str:
 
 
 def _line_delivery_pending_sql(doctype: str) -> str:
-	"""VAT-inclusive value of one row that is still to ship. Zero when the row is done."""
+	"""VAT-inclusive value of the quantity on one row that is still to ship.
+
+	A row that is fully delivered contributes nothing. A partly delivered row
+	contributes that line's value times the undelivered share of its qty.
+	"""
 	if doctype == "Sales Invoice":
 		awaiting = _si_line_awaiting_delivery_sql("doc", "item_row")
 	else:
@@ -755,37 +762,14 @@ def _payment_pending_amount_sql(doctype: str, item_level: bool) -> str:
 	END"""
 
 
-def _sales_order_delivery_pending_document_sql(alias: str = "doc") -> str:
-	"""VAT-inclusive value still to ship on one Sales Order.
-
-	per_delivered is the percent ERPNext stores on the order. An order the
-	delivery filter still calls pending, with that percent at 0, keeps its
-	full total. Line delivered_qty is not used: a product bundle or a
-	non-stock row leaves delivered_qty at 0 and was showing 0 here while the
-	order stayed on the Delivery Pending list.
-	"""
-	undelivered_ratio = f"""CASE
-		WHEN {_sales_order_delivered_sql(alias)} THEN 0
-		WHEN IFNULL({alias}.per_delivered, 0) >= 100 THEN 0
-		ELSE (100 - IFNULL({alias}.per_delivered, 0)) / 100
-	END"""
-	return f"(IFNULL({alias}.base_grand_total, 0) * ({undelivered_ratio}))"
-
-
 def _delivery_pending_amount_sql(doctype: str, item_level: bool) -> str:
-	"""Pending shipment value for the query grain.
+	"""Sum of VAT-inclusive line values still to ship.
 
-	Sales Order uses the order percent. Sales Invoice has no per_delivered,
-	so its total is the sum of stock rows still to ship.
+	Customer and document rows add those line values. Item rows keep the
+	undelivered value of that line. Sales Order lines are not limited to
+	stock items. Sales Invoice lines still have to be company stock that
+	no Delivery Note or delivered Sales Order has already covered.
 	"""
-	if doctype == "Sales Order":
-		document_pending = _sales_order_delivery_pending_document_sql()
-		if not item_level:
-			return document_pending
-		return f"""CASE
-			WHEN ABS(doc.base_grand_total) < 0.0000001 THEN 0
-			ELSE ({_item_inclusive_amount_sql()}) * ({document_pending}) / doc.base_grand_total
-		END"""
 	line_sql = _line_delivery_pending_sql(doctype)
 	if item_level:
 		return line_sql
