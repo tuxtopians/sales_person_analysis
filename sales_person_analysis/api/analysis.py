@@ -49,6 +49,11 @@ Amount rules
   Sales Order. Sales Invoice delivery uses the invoice's own rows
   (delivered_qty, Delivery Note links, update_stock, credit notes) and
   reads those order columns only from a linked Sales Order.
+- Clicking Payment Pending adds a Payment Pending column: the company-currency
+  amount still to collect (invoice outstanding, or the order balance). Clicking
+  Delivery Pending adds a Delivery Pending column: the VAT-inclusive value of
+  stock still to ship. All and the settled chips leave those columns off.
+  The sales amount column stays the document total either way.
 - Sales Order has no return document. A credit note does not change a
   submitted order's base_grand_total, so Sales Order mode is order totals only.
 - Group by Customer or Invoice without an item-group filter uses each
@@ -199,16 +204,34 @@ def get_customer_wise_sales(filters=None):
 	)
 
 	if _uses_item_level(group_by, item_groups):
-		rows, grand_total, group_count = _query_with_item_groups(
-			doctype, meta, conditions, values, item_groups, page, page_size, export, group_by
+		rows, grand_total, group_count, pending_totals = _query_with_item_groups(
+			doctype,
+			meta,
+			conditions,
+			values,
+			item_groups,
+			page,
+			page_size,
+			export,
+			group_by,
+			status,
+			delivery_status,
 		)
 	else:
-		rows, grand_total, group_count = _query_parent_totals(
-			doctype, conditions, values, page, page_size, export, group_by
+		rows, grand_total, group_count, pending_totals = _query_parent_totals(
+			doctype,
+			conditions,
+			values,
+			page,
+			page_size,
+			export,
+			group_by,
+			status,
+			delivery_status,
 		)
 
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
-	return {
+	result = {
 		"company": company,
 		"currency": currency,
 		"doctype": doctype,
@@ -222,6 +245,7 @@ def get_customer_wise_sales(filters=None):
 		"page_size": page_size if not export else len(rows),
 		"total_pages": max(1, (cint(group_count) + page_size - 1) // page_size) if page_size else 1,
 	}
+	return _attach_pending_totals(result, status, delivery_status, pending_totals)
 
 
 @frappe.whitelist()
@@ -262,8 +286,26 @@ def _export_filename(doctype: str | None = None, year=None) -> str:
 	return f"{stem}.xlsx"
 
 
+def _pending_column_keys(data) -> list[str]:
+	"""Pending value columns present on this result, in sheet order."""
+	data = data or {}
+	keys = []
+	if "payment_pending_total" in data:
+		keys.append("payment_pending")
+	if "delivery_pending_total" in data:
+		keys.append("delivery_pending")
+	return keys
+
+
+def _pending_column_header(key: str, currency: str) -> str:
+	label = _("Payment Pending") if key == "payment_pending" else _("Delivery Pending")
+	if currency:
+		return f"{label} ({currency})"
+	return label
+
+
 def _excel_rows(data) -> list:
-	"""Grouped sheet: identity columns, VAT-inclusive amount, then grand total."""
+	"""Grouped sheet: identity columns, VAT-inclusive amount, pending values, total."""
 	data = data or {}
 	group_by = _validate_group_by(data.get("group_by"))
 	doctype = data.get("doctype") or "Sales Invoice"
@@ -271,12 +313,19 @@ def _excel_rows(data) -> list:
 	amount_header = _("Sales Amount incl. VAT")
 	if currency:
 		amount_header = f"{amount_header} ({currency})"
+	pending_keys = _pending_column_keys(data)
 	headers = _excel_headers(group_by, doctype, amount_header)
+	headers.extend(_pending_column_header(key, currency) for key in pending_keys)
 	rows = [headers]
 	for row in data.get("rows") or []:
-		rows.append(_excel_data_row(group_by, row))
-	blank = [""] * (len(headers) - 2)
-	rows.append([_("Grand Total (incl. VAT)"), *blank, flt(data.get("grand_total"))])
+		rows.append(_excel_data_row(group_by, row, pending_keys))
+	money = [flt(data.get("grand_total"))]
+	for key in pending_keys:
+		total_key = "payment_pending_total" if key == "payment_pending" else "delivery_pending_total"
+		money.append(flt(data.get(total_key)))
+	identity_count = len(headers) - len(money)
+	blank = [""] * max(identity_count - 1, 0)
+	rows.append([_("Grand Total (incl. VAT)"), *blank, *money])
 	return rows
 
 
@@ -291,19 +340,23 @@ def _excel_headers(group_by: str, doctype: str, amount_header: str) -> list:
 	return [_("Customer"), amount_header]
 
 
-def _excel_data_row(group_by: str, row) -> list:
+def _excel_data_row(group_by: str, row, pending_keys: list[str] | None = None) -> list:
 	amount = flt(row.get("amount"))
 	if group_by == GROUP_INVOICE:
-		return [
+		cells = [
 			row.get("invoice") or "",
 			row.get("customer_name") or row.get("customer") or "",
 			amount,
 		]
-	if group_by == GROUP_ITEM:
-		return [row.get("item_name") or row.get("item") or "", amount]
-	if group_by == GROUP_ITEM_GROUP:
-		return [row.get("item_group") or "", amount]
-	return [row.get("customer_name") or row.get("customer") or "", amount]
+	elif group_by == GROUP_ITEM:
+		cells = [row.get("item_name") or row.get("item") or "", amount]
+	elif group_by == GROUP_ITEM_GROUP:
+		cells = [row.get("item_group") or "", amount]
+	else:
+		cells = [row.get("customer_name") or row.get("customer") or "", amount]
+	for key in pending_keys or []:
+		cells.append(flt(row.get(key)))
+	return cells
 
 
 def _empty_result(
@@ -316,7 +369,7 @@ def _empty_result(
 	group_by=GROUP_CUSTOMER,
 ):
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
-	return {
+	result = {
 		"company": company,
 		"currency": currency,
 		"doctype": doctype,
@@ -330,6 +383,17 @@ def _empty_result(
 		"page_size": page_size,
 		"total_pages": 1,
 	}
+	return _attach_pending_totals(result, status, delivery_status)
+
+
+def _attach_pending_totals(result, status, delivery_status, pending_totals=None):
+	"""Add pending-value totals only for the Pending chip that was clicked."""
+	pending_totals = pending_totals or {}
+	if status == STATUS_PENDING:
+		result["payment_pending_total"] = flt(pending_totals.get("payment_pending"))
+	if delivery_status == DELIVERY_PENDING:
+		result["delivery_pending_total"] = flt(pending_totals.get("delivery_pending"))
+	return result
 
 
 def _validate_doctype(doctype: str) -> str:
@@ -555,6 +619,53 @@ def _sales_order_delivered_sql(alias: str = "doc") -> str:
 	)
 
 
+def _si_line_awaiting_delivery_sql(doc_alias: str = "doc", row_alias: str = "sii") -> str:
+	"""One Sales Invoice row that still has company stock to ship.
+
+	Same rule as the delivery filter. per_delivered is read only from the
+	linked Sales Order (`so`), never from the invoice.
+	"""
+	so_delivered = _sales_order_delivered_sql("so")
+	return f"""IFNULL({doc_alias}.update_stock, 0) = 0
+		AND IFNULL({doc_alias}.is_return, 0) = 0
+		AND item.is_stock_item = 1
+		AND IFNULL({row_alias}.delivered_by_supplier, 0) = 0
+		AND IFNULL({row_alias}.dn_detail, '') = ''
+		AND IFNULL({row_alias}.delivery_note, '') = ''
+		AND IFNULL({row_alias}.qty, 0) - IFNULL({row_alias}.delivered_qty, 0) > 0.000001
+		AND NOT EXISTS (
+			SELECT 1
+			FROM `tabDelivery Note Item` dni
+			INNER JOIN `tabDelivery Note` dn ON dn.name = dni.parent
+			WHERE dn.docstatus = 1
+				AND IFNULL(dn.is_return, 0) = 0
+				AND dni.si_detail = {row_alias}.name
+		)
+		AND (
+			IFNULL({row_alias}.so_detail, '') = ''
+			OR NOT EXISTS (
+				SELECT 1
+				FROM `tabSales Order Item` soi
+				INNER JOIN `tabSales Order` so ON so.name = soi.parent
+				WHERE soi.name = {row_alias}.so_detail
+					AND so.docstatus = 1
+					AND (
+						{so_delivered}
+						OR IFNULL(soi.delivered_qty, 0)
+							>= IFNULL(soi.qty, 0) - 0.000001
+					)
+			)
+		)"""
+
+
+def _so_line_awaiting_delivery_sql(doc_alias: str = "doc", row_alias: str = "item_row") -> str:
+	"""One Sales Order row that still has company stock to ship."""
+	return f"""NOT {_sales_order_delivered_sql(doc_alias)}
+		AND item.is_stock_item = 1
+		AND IFNULL({row_alias}.delivered_by_supplier, 0) = 0
+		AND IFNULL({row_alias}.qty, 0) - IFNULL({row_alias}.delivered_qty, 0) > 0.000001"""
+
+
 def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 	"""Invoice still has company stock to deliver.
 
@@ -576,43 +687,100 @@ def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 	the order item) has nothing left to ship, which is the usual
 	SO → DN → SI flow: dn_detail stays empty and delivered_qty stays 0.
 	"""
-	so_delivered = _sales_order_delivered_sql("so")
-	return f"""IFNULL({alias}.update_stock, 0) = 0
-		AND IFNULL({alias}.is_return, 0) = 0
-		AND EXISTS (
-			SELECT 1
-			FROM `tabSales Invoice Item` sii
-			INNER JOIN `tabItem` item ON item.name = sii.item_code
-			WHERE sii.parent = {alias}.name
-				AND item.is_stock_item = 1
-				AND IFNULL(sii.delivered_by_supplier, 0) = 0
-				AND IFNULL(sii.dn_detail, '') = ''
-				AND IFNULL(sii.delivery_note, '') = ''
-				AND IFNULL(sii.qty, 0) - IFNULL(sii.delivered_qty, 0) > 0.000001
-				AND NOT EXISTS (
-					SELECT 1
-					FROM `tabDelivery Note Item` dni
-					INNER JOIN `tabDelivery Note` dn ON dn.name = dni.parent
-					WHERE dn.docstatus = 1
-						AND IFNULL(dn.is_return, 0) = 0
-						AND dni.si_detail = sii.name
-				)
-				AND (
-					IFNULL(sii.so_detail, '') = ''
-					OR NOT EXISTS (
-						SELECT 1
-						FROM `tabSales Order Item` soi
-						INNER JOIN `tabSales Order` so ON so.name = soi.parent
-						WHERE soi.name = sii.so_detail
-							AND so.docstatus = 1
-							AND (
-								{so_delivered}
-								OR IFNULL(soi.delivered_qty, 0)
-									>= IFNULL(soi.qty, 0) - 0.000001
-							)
-					)
-				)
-		)"""
+	return f"""EXISTS (
+		SELECT 1
+		FROM `tabSales Invoice Item` sii
+		INNER JOIN `tabItem` item ON item.name = sii.item_code
+		WHERE sii.parent = {alias}.name
+			AND {_si_line_awaiting_delivery_sql(alias, "sii")}
+	)"""
+
+
+def _company_rate_sql(alias: str = "doc") -> str:
+	"""Transaction currency to company currency. A missing rate stays at 1."""
+	return f"IF(IFNULL({alias}.conversion_rate, 0) = 0, 1, {alias}.conversion_rate)"
+
+
+def _payment_pending_document_sql(doctype: str, alias: str = "doc") -> str:
+	"""Company-currency amount still to collect on one document.
+
+	Sales Invoice uses outstanding_amount. Sales Order uses the same balance
+	as the payment filter, scaled by the order conversion rate. per_billed
+	is not a Sales Invoice column and is not used.
+	"""
+	if doctype == "Sales Invoice":
+		return f"(IFNULL({alias}.outstanding_amount, 0) * ({_company_rate_sql(alias)}))"
+	return f"(({_sales_order_amount_due_sql(alias)}) * ({_company_rate_sql(alias)}))"
+
+
+def _undelivered_fraction_sql(row_alias: str = "item_row") -> str:
+	"""Share of the row qty that is still to ship. Over-delivery contributes nothing."""
+	qty = f"IFNULL({row_alias}.qty, 0)"
+	delivered = f"IFNULL({row_alias}.delivered_qty, 0)"
+	return f"""CASE
+		WHEN ABS({qty}) < 0.000001 THEN 0
+		WHEN {qty} - {delivered} < 0 THEN 0
+		ELSE ({qty} - {delivered}) / {qty}
+	END"""
+
+
+def _line_delivery_pending_sql(doctype: str) -> str:
+	"""VAT-inclusive value of one row that is still to ship. Zero when the row is done."""
+	if doctype == "Sales Invoice":
+		awaiting = _si_line_awaiting_delivery_sql("doc", "item_row")
+	else:
+		awaiting = _so_line_awaiting_delivery_sql("doc", "item_row")
+	return f"""CASE
+		WHEN {awaiting} THEN ({_item_inclusive_amount_sql()}) * ({_undelivered_fraction_sql("item_row")})
+		ELSE 0
+	END"""
+
+
+def _payment_pending_amount_sql(doctype: str, item_level: bool) -> str:
+	"""Pending collection for the query grain.
+
+	A line takes its share of the document balance so filtered item groups
+	still sum to the outstanding that belongs to those lines.
+	"""
+	document_pending = _payment_pending_document_sql(doctype)
+	if not item_level:
+		return document_pending
+	return f"""CASE
+		WHEN ABS(doc.base_grand_total) < 0.0000001 THEN 0
+		ELSE ({_item_inclusive_amount_sql()}) * ({document_pending}) / doc.base_grand_total
+	END"""
+
+
+def _delivery_pending_amount_sql(doctype: str, item_level: bool) -> str:
+	"""Pending shipment value for the query grain.
+
+	Parent rows sum the line values. Sales Invoice has no per_delivered, so
+	the invoice total is that sum and not a percent on the invoice.
+	"""
+	line_sql = _line_delivery_pending_sql(doctype)
+	if item_level:
+		return line_sql
+	item_doctype = DOCTYPE_META[doctype]["item_doctype"]
+	return f"""(
+		SELECT IFNULL(SUM({line_sql}), 0)
+		FROM `tab{item_doctype}` item_row
+		INNER JOIN `tabItem` item ON item.name = item_row.item_code
+		{_item_tax_joins()}
+		WHERE item_row.parent = doc.name
+			AND item_row.parenttype = %(parenttype)s
+	)"""
+
+
+def _pending_amount_exprs(doctype: str, status: str, delivery_status: str, item_level: bool) -> list[tuple[str, str]]:
+	"""(column, sql) for each Pending chip that is on. All and settled chips add none."""
+	status = _validate_status(status)
+	delivery_status = _validate_delivery_status(delivery_status)
+	exprs: list[tuple[str, str]] = []
+	if status == STATUS_PENDING:
+		exprs.append(("payment_pending", _payment_pending_amount_sql(doctype, item_level)))
+	if delivery_status == DELIVERY_PENDING:
+		exprs.append(("delivery_pending", _delivery_pending_amount_sql(doctype, item_level)))
+	return exprs
 
 
 def _get_company() -> str:
@@ -857,11 +1025,32 @@ def _item_inclusive_amount_sql() -> str:
 	"""
 
 
-def _query_parent_totals(doctype, conditions, values, page, page_size, export, group_by=GROUP_CUSTOMER):
+def _query_parent_totals(
+	doctype,
+	conditions,
+	values,
+	page,
+	page_size,
+	export,
+	group_by=GROUP_CUSTOMER,
+	status=STATUS_ALL,
+	delivery_status=DELIVERY_ALL,
+):
 	group_by = _validate_group_by(group_by)
-	if _uses_item_level(group_by, []):
+	item_level = _uses_item_level(group_by, [])
+	pending = _pending_amount_exprs(doctype, status, delivery_status, item_level)
+	if item_level:
 		return _query_item_level(
-			doctype, DOCTYPE_META[doctype], conditions, values, [], page, page_size, export, group_by
+			doctype,
+			DOCTYPE_META[doctype],
+			conditions,
+			values,
+			[],
+			page,
+			page_size,
+			export,
+			group_by,
+			pending,
 		)
 	return _query_grouped_sql(
 		f"FROM `tab{doctype}` doc",
@@ -872,18 +1061,32 @@ def _query_parent_totals(doctype, conditions, values, page, page_size, export, g
 		page_size,
 		export,
 		group_by,
+		pending,
 	)
 
 
 def _query_with_item_groups(
-	doctype, meta, conditions, values, item_groups, page, page_size, export, group_by=GROUP_CUSTOMER
+	doctype,
+	meta,
+	conditions,
+	values,
+	item_groups,
+	page,
+	page_size,
+	export,
+	group_by=GROUP_CUSTOMER,
+	status=STATUS_ALL,
+	delivery_status=DELIVERY_ALL,
 ):
+	pending = _pending_amount_exprs(doctype, status, delivery_status, True)
 	return _query_item_level(
-		doctype, meta, conditions, values, item_groups, page, page_size, export, group_by
+		doctype, meta, conditions, values, item_groups, page, page_size, export, group_by, pending
 	)
 
 
-def _query_item_level(doctype, meta, conditions, values, item_groups, page, page_size, export, group_by):
+def _query_item_level(
+	doctype, meta, conditions, values, item_groups, page, page_size, export, group_by, pending_exprs=None
+):
 	item_doctype = meta["item_doctype"]
 	conditions = list(conditions)
 	values = dict(values)
@@ -906,13 +1109,22 @@ def _query_item_level(doctype, meta, conditions, values, item_groups, page, page
 		page_size,
 		export,
 		group_by,
+		pending_exprs,
 	)
 
 
-def _query_grouped_sql(from_sql, conditions, values, amount_sql, page, page_size, export, group_by):
+def _query_grouped_sql(
+	from_sql, conditions, values, amount_sql, page, page_size, export, group_by, pending_exprs=None
+):
 	spec = _group_spec(group_by)
+	pending_exprs = list(pending_exprs or [])
 	where_sql = " AND ".join(conditions)
 	select_sql = spec.select.replace("{amount}", amount_sql)
+	if pending_exprs:
+		select_sql += ", " + ", ".join(f"SUM({expr}) AS {key}" for key, expr in pending_exprs)
+	total_select = f"COALESCE(SUM({amount_sql}), 0)"
+	if pending_exprs:
+		total_select += ", " + ", ".join(f"COALESCE(SUM({expr}), 0)" for _key, expr in pending_exprs)
 
 	count_row = frappe.db.sql(
 		f"""
@@ -929,13 +1141,17 @@ def _query_grouped_sql(from_sql, conditions, values, amount_sql, page, page_size
 
 	total_row = frappe.db.sql(
 		f"""
-		SELECT COALESCE(SUM({amount_sql}), 0)
+		SELECT {total_select}
 		{from_sql}
 		WHERE {where_sql}
 		""",
 		values,
 	)
 	grand_total = flt(total_row[0][0]) if total_row else 0.0
+	pending_totals = {key: 0.0 for key, _expr in pending_exprs}
+	if total_row:
+		for index, (key, _expr) in enumerate(pending_exprs, start=1):
+			pending_totals[key] = flt(total_row[0][index])
 
 	limit_sql, values = _limit_clause(values, page, page_size, export, group_count)
 	rows = frappe.db.sql(
@@ -950,7 +1166,7 @@ def _query_grouped_sql(from_sql, conditions, values, amount_sql, page, page_size
 		values,
 		as_dict=True,
 	)
-	return _format_rows(rows, group_by), grand_total, group_count
+	return _format_rows(rows, group_by), grand_total, group_count, pending_totals
 
 
 def _limit_clause(values, page, page_size, export, customer_count):
@@ -983,6 +1199,10 @@ def _format_rows(rows, group_by=GROUP_CUSTOMER):
 	for row in rows:
 		row = _row_as_dict(row)
 		out = {"amount": flt(row.get("amount"))}
+		if "payment_pending" in row:
+			out["payment_pending"] = flt(row.get("payment_pending"))
+		if "delivery_pending" in row:
+			out["delivery_pending"] = flt(row.get("delivery_pending"))
 		invoice = _row_val(row, "invoice", "name")
 		customer = _row_val(row, "customer")
 		customer_name = _row_val(row, "customer_name", "customer")

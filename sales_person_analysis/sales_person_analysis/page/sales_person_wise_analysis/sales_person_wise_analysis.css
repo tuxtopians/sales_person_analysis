@@ -267,6 +267,14 @@
 	cursor: not-allowed;
 }
 
+.spa-page .spa-totals {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 0.35rem 1.25rem;
+	margin-left: auto;
+}
+
 .spa-page .spa-grand-total {
 	font-weight: 600;
 	font-size: var(--text-base);

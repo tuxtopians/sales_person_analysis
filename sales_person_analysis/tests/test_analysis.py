@@ -523,6 +523,11 @@ class TestAnalysisAPI(IntegrationTestCase):
 				self.assertEqual(result["group_by"], group_by)
 				self.assertIsInstance(result["rows"], list)
 				self.assertGreaterEqual(result["customer_count"], 0)
+				self.assertIn("payment_pending_total", result)
+				self.assertIn("delivery_pending_total", result)
+				for row in result["rows"]:
+					self.assertIn("payment_pending", row)
+					self.assertIn("delivery_pending", row)
 
 		delivered_filters = {
 			**filters,
@@ -533,6 +538,115 @@ class TestAnalysisAPI(IntegrationTestCase):
 		delivered = get_customer_wise_sales(delivered_filters)
 		self.assertEqual(delivered["delivery_status"], "Delivered")
 		self.assertIsInstance(delivered["rows"], list)
+		self.assertIn("payment_pending_total", delivered)
+		self.assertNotIn("delivery_pending_total", delivered)
+		for row in delivered["rows"]:
+			self.assertIn("payment_pending", row)
+			self.assertNotIn("delivery_pending", row)
+
+	def test_pending_value_is_the_open_balance_not_the_document_total(self):
+		"""Payment Pending is what is still owed. Delivery Pending is what is still to ship."""
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "is_stock_item": 1, "has_variants": 0},
+			"name",
+		)
+		if not item:
+			self.skipTest("Need a stock Item")
+		sp = tu.ensure_sales_person("_SPA Pending Value")
+		posting_date = add_days(today(), -2)
+		invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			posting_date=posting_date,
+			qty=2,
+			rate=100,
+			sales_persons=[sp],
+		)
+		outstanding = flt(invoice.grand_total) / 2
+		frappe.db.set_value("Sales Invoice", invoice.name, "outstanding_amount", outstanding)
+		invoice_item = frappe.db.get_value("Sales Invoice Item", {"parent": invoice.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", invoice_item, "delivered_qty", 1)
+		invoice.reload()
+
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=2,
+			rate=80,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{"delivery_status": "Not Delivered", "per_delivered": 0, "skip_delivery_note": 0},
+		)
+		order_item = frappe.db.get_value("Sales Order Item", {"parent": order.name}, "name")
+		frappe.db.set_value("Sales Order Item", order_item, "delivered_qty", 1)
+		order.reload()
+
+		for name, doctype in ((invoice.name, "Sales Invoice"), (order.name, "Sales Order")):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def load(doctype, **extra):
+			return get_customer_wise_sales({"doctype": doctype, **filters, **extra})
+
+		def row_for(result):
+			return next(row for row in result["rows"] if row["customer"] == customer)
+
+		rate = flt(invoice.conversion_rate) or 1
+		expected_payment = outstanding * rate
+		expected_delivery = flt(invoice.base_grand_total) / 2
+		payment = load("Sales Invoice", status="Pending", delivery_status="All")
+		payment_row = row_for(payment)
+		self.assertAlmostEqual(payment_row["amount"], flt(invoice.base_grand_total), places=2)
+		self.assertAlmostEqual(payment_row["payment_pending"], expected_payment, places=2)
+		self.assertAlmostEqual(payment["payment_pending_total"], expected_payment, places=2)
+		self.assertNotIn("delivery_pending", payment_row)
+		self.assertNotIn("delivery_pending_total", payment)
+		self.assertLess(payment_row["payment_pending"], payment_row["amount"])
+
+		delivery = load("Sales Invoice", status="All", delivery_status="Pending")
+		delivery_row = row_for(delivery)
+		self.assertAlmostEqual(delivery_row["delivery_pending"], expected_delivery, places=2)
+		self.assertAlmostEqual(delivery["delivery_pending_total"], expected_delivery, places=2)
+		self.assertNotIn("payment_pending", delivery_row)
+		self.assertNotIn("payment_pending_total", delivery)
+
+		by_item = load("Sales Invoice", status="All", delivery_status="Pending", group_by="Item")
+		self.assertAlmostEqual(by_item["delivery_pending_total"], expected_delivery, places=2)
+
+		both = load("Sales Invoice", status="Pending", delivery_status="Pending")
+		both_row = row_for(both)
+		self.assertAlmostEqual(both_row["payment_pending"], expected_payment, places=2)
+		self.assertAlmostEqual(both_row["delivery_pending"], expected_delivery, places=2)
+
+		settled_view = load("Sales Invoice", status="All", delivery_status="All")
+		self.assertNotIn("payment_pending_total", settled_view)
+		self.assertNotIn("delivery_pending_total", settled_view)
+		self.assertNotIn("payment_pending", row_for(settled_view))
+		self.assertNotIn("delivery_pending", row_for(settled_view))
+
+		order_rate = flt(order.conversion_rate) or 1
+		order_due = (flt(order.rounded_total) or flt(order.grand_total)) * order_rate
+		order_delivery = flt(order.base_grand_total) / 2
+		order_payment = load("Sales Order", status="Pending", delivery_status="All")
+		order_payment_row = row_for(order_payment)
+		self.assertAlmostEqual(order_payment_row["payment_pending"], order_due, places=2)
+		self.assertNotIn("delivery_pending", order_payment_row)
+		order_ship = load("Sales Order", status="All", delivery_status="Pending")
+		self.assertAlmostEqual(row_for(order_ship)["delivery_pending"], order_delivery, places=2)
 
 	def test_delivery_pending_excludes_closed_orders_and_completed_invoices(self):
 		"""Closed orders and invoices whose goods already shipped are not Pending."""
