@@ -55,9 +55,11 @@ Amount rules
   the lines that are still not delivered, totalled. A Sales Order line counts
   while its delivered_qty is below qty, including bundles and non-stock rows.
   A partly shipped line contributes only the undelivered share of that line.
-  A Sales Invoice line counts when it is still company stock to ship. All and
-  the settled chips leave those columns off. The sales amount column stays
-  the document total either way.
+  If those lines already look fully delivered but the order is still pending,
+  the column uses the order total times (100 - per_delivered) / 100 so it
+  does not show zero. A Sales Invoice line counts when it is still company
+  stock to ship. All and the settled chips leave those columns off. The sales
+  amount column stays the document total either way.
 - Sales Order has no return document. A credit note does not change a
   submitted order's base_grand_total, so Sales Order mode is order totals only.
 - Group by Customer or Invoice without an item-group filter uses each
@@ -762,17 +764,9 @@ def _payment_pending_amount_sql(doctype: str, item_level: bool) -> str:
 	END"""
 
 
-def _delivery_pending_amount_sql(doctype: str, item_level: bool) -> str:
-	"""Sum of VAT-inclusive line values still to ship.
-
-	Customer and document rows add those line values. Item rows keep the
-	undelivered value of that line. Sales Order lines are not limited to
-	stock items. Sales Invoice lines still have to be company stock that
-	no Delivery Note or delivered Sales Order has already covered.
-	"""
+def _undelivered_line_sum_sql(doctype: str) -> str:
+	"""Sum of VAT-inclusive values still to ship on one document's lines."""
 	line_sql = _line_delivery_pending_sql(doctype)
-	if item_level:
-		return line_sql
 	item_doctype = DOCTYPE_META[doctype]["item_doctype"]
 	return f"""(
 		SELECT IFNULL(SUM({line_sql}), 0)
@@ -782,6 +776,32 @@ def _delivery_pending_amount_sql(doctype: str, item_level: bool) -> str:
 		WHERE item_row.parent = doc.name
 			AND item_row.parenttype = %(parenttype)s
 	)"""
+
+
+def _delivery_pending_amount_sql(doctype: str, item_level: bool) -> str:
+	"""Sum of VAT-inclusive line values still to ship.
+
+	Customer and order rows add those line values. When a Sales Order is
+	still pending but every line's delivered_qty already covers qty, the
+	line sum is 0 and the order total times the undelivered share of
+	per_delivered is used instead. Item rows keep the undelivered value of
+	that line. Sales Invoice lines still have to be company stock that no
+	Delivery Note or delivered Sales Order has already covered.
+	"""
+	if item_level:
+		return _line_delivery_pending_sql(doctype)
+	if doctype == "Sales Order":
+		line_sum = _undelivered_line_sum_sql(doctype)
+		# per_delivered 0 means ERPNext has not marked any of the order shipped.
+		header_share = (
+			"(IFNULL(doc.base_grand_total, 0) * (100 - IFNULL(doc.per_delivered, 0)) / 100)"
+		)
+		return f"""CASE
+			WHEN {_sales_order_delivered_sql("doc")} THEN 0
+			WHEN ({line_sum}) > 0.000001 THEN ({line_sum})
+			ELSE {header_share}
+		END"""
+	return _undelivered_line_sum_sql(doctype)
 
 
 def _pending_amount_exprs(doctype: str, status: str, delivery_status: str, item_level: bool) -> list[tuple[str, str]]:
