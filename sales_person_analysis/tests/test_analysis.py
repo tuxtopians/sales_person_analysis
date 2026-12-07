@@ -580,13 +580,13 @@ class TestAnalysisAPI(IntegrationTestCase):
 			rate=80,
 			sales_persons=[sp],
 		)
+		# Half shipped. ERPNext stores that percent on the order; the column
+		# follows per_delivered, not a raw delivered_qty that bundles leave at 0.
 		frappe.db.set_value(
 			"Sales Order",
 			order.name,
-			{"delivery_status": "Not Delivered", "per_delivered": 0, "skip_delivery_note": 0},
+			{"delivery_status": "Partly Delivered", "per_delivered": 50, "skip_delivery_note": 0},
 		)
-		order_item = frappe.db.get_value("Sales Order Item", {"parent": order.name}, "name")
-		frappe.db.set_value("Sales Order Item", order_item, "delivered_qty", 1)
 		order.reload()
 
 		for name, doctype in ((invoice.name, "Sales Invoice"), (order.name, "Sales Order")):
@@ -647,6 +647,71 @@ class TestAnalysisAPI(IntegrationTestCase):
 		self.assertNotIn("delivery_pending", order_payment_row)
 		order_ship = load("Sales Order", status="All", delivery_status="Pending")
 		self.assertAlmostEqual(row_for(order_ship)["delivery_pending"], order_delivery, places=2)
+		self.assertAlmostEqual(order_ship["delivery_pending_total"], order_delivery, places=2)
+
+	def test_sales_order_delivery_pending_keeps_full_total_when_nothing_is_delivered(self):
+		"""A pending order with per_delivered 0 shows its sales total, not zero.
+
+		Non-stock and product-bundle rows leave delivered_qty at 0. The order
+		still belongs on Delivery Pending, and the column must not drop the value.
+		"""
+		if not self.company:
+			self.skipTest("No company configured")
+		_item, customer = self._require_setup()
+		item = "_SPA Nonstock Pending"
+		if not frappe.db.exists("Item", item):
+			item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
+			frappe.get_doc(
+				{
+					"doctype": "Item",
+					"item_code": item,
+					"item_name": item,
+					"item_group": item_group,
+					"stock_uom": "Nos",
+					"is_stock_item": 0,
+					"is_sales_item": 1,
+				}
+			).insert(ignore_permissions=True)
+		sp = tu.ensure_sales_person("_SPA Pending Undelivered")
+		posting_date = add_days(today(), -2)
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=1,
+			rate=130500,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{
+				"status": "To Deliver and Bill",
+				"delivery_status": "Not Delivered",
+				"per_delivered": 0,
+				"skip_delivery_note": 0,
+			},
+		)
+		order.reload()
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", order.name))
+
+		result = get_customer_wise_sales(
+			{
+				"doctype": "Sales Order",
+				"status": "All",
+				"delivery_status": "Pending",
+				"year": getdate(posting_date).year,
+				"sales_persons": [sp],
+				"page": 1,
+				"page_size": 20,
+			}
+		)
+		row = next(row for row in result["rows"] if row["customer"] == customer)
+		self.assertAlmostEqual(row["amount"], flt(order.base_grand_total), places=2)
+		self.assertAlmostEqual(row["delivery_pending"], flt(order.base_grand_total), places=2)
+		self.assertGreater(row["delivery_pending"], 0)
+		self.assertAlmostEqual(result["delivery_pending_total"], flt(order.base_grand_total), places=2)
 
 	def test_delivery_pending_excludes_closed_orders_and_completed_invoices(self):
 		"""Closed orders and invoices whose goods already shipped are not Pending."""
