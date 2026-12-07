@@ -809,6 +809,66 @@ class TestAnalysisAPI(IntegrationTestCase):
 		self.assertGreater(row["delivery_pending"], 0)
 		self.assertAlmostEqual(result["delivery_pending_total"], flt(order.base_grand_total), places=2)
 
+	def test_sales_order_delivery_pending_falls_back_when_line_qty_looks_complete(self):
+		"""Pending orders whose lines already have delivered_qty = qty must not show 0.
+
+		Grouped by order, matching the desk report. per_delivered stays 0, so
+		the undelivered share of the order total is the full sales amount.
+		"""
+		if not self.company:
+			self.skipTest("No company configured")
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "has_variants": 0},
+			"name",
+		)
+		if not item:
+			self.skipTest("Need a sales Item")
+		sp = tu.ensure_sales_person("_SPA Pending Qty Covered")
+		posting_date = add_days(today(), -2)
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=1,
+			rate=130500,
+			sales_persons=[sp],
+		)
+		line = frappe.db.get_value("Sales Order Item", {"parent": order.name}, "name")
+		qty = frappe.db.get_value("Sales Order Item", line, "qty")
+		frappe.db.set_value("Sales Order Item", line, "delivered_qty", qty)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{
+				"status": "To Deliver and Bill",
+				"delivery_status": "Not Delivered",
+				"per_delivered": 0,
+				"skip_delivery_note": 0,
+			},
+		)
+		order.reload()
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", order.name))
+
+		result = get_customer_wise_sales(
+			{
+				"doctype": "Sales Order",
+				"status": "All",
+				"delivery_status": "Pending",
+				"group_by": "Invoice",
+				"year": getdate(posting_date).year,
+				"sales_persons": [sp],
+				"page": 1,
+				"page_size": 20,
+			}
+		)
+		row = next(row for row in result["rows"] if row.get("invoice") == order.name)
+		self.assertAlmostEqual(row["amount"], flt(order.base_grand_total), places=2)
+		self.assertAlmostEqual(row["delivery_pending"], flt(order.base_grand_total), places=2)
+		self.assertGreater(row["delivery_pending"], 0)
+
 	def test_delivery_pending_excludes_closed_orders_and_completed_invoices(self):
 		"""Closed orders and invoices whose goods already shipped are not Pending."""
 		_item, customer = self._require_setup()
