@@ -49,6 +49,16 @@ The sales person is the one on the credit note's Sales Team, and role scope appl
 
 Sales Order has no credit note. A return does not change the submitted order total, so Sales Order mode stays the order amounts only.
 
+## Team and person summary
+
+The page has three tabs, in order: **Dashboard**, **Analysis**, and **Month on Month**. Dashboard opens first and is the team and person tracker. **Analysis** is the customer / invoice / item table. **Month on Month** is people as rows and calendar months as columns, with a Total column. Filters live only on the Analysis tab. Dashboard has its own Full year / month chips that do not change Analysis or Month on Month. January compares with December of the previous year.
+
+Dashboard shows six KPIs, a status bar, month bars with achievement pills (green ≥100%, amber 70–99%, red <70%), a leaderboard, a person-by-month heatmap, item-group and brand mix, person matrices, top customers, and focus lists. A person tracker adds a customer → brand → item group qty table. Category is Item Group. Brand is Item Brand (empty → No Brand). Click a leaderboard or heatmap row to open that person’s tracker.
+
+Targets are **Sales Person → Target Detail** for fiscal years that overlap the selected calendar months. A Monthly Distribution on the target row splits the annual amount across those months; otherwise each in-range month is one twelfth. An item-group chip uses matching target rows, or the overall (blank item group) target when none match.
+
+Team actuals still count each document once. A person row is the same amount as clicking that person’s chip.
+
 ## Weeks
 
 Week filters are Sunday-Saturday calendar weeks inside the month (not fixed blocks of days 1-7, 8-14, ...). Week 1 contains the 1st and ends on Saturday. A month can span six weeks, so weeks 1-6 are available. With one month selected, a chip shows that week's dates, for example `Week 1 (1-3 Oct)` in October 2026. The week start is `WEEK_START_DAYOFWEEK` in `sales_person_analysis/constants.py` (MariaDB `DAYOFWEEK`: 1 = Sunday). Set it to 2 for Monday-start weeks.
