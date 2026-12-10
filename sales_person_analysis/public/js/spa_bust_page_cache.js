@@ -3,7 +3,7 @@
 	const key = "_page:sales-person-wise-analysis";
 	try {
 		const raw = localStorage.getItem(key);
-		if (raw && raw.indexOf("spa-colour-v3") === -1) {
+		if (raw && raw.indexOf("spa-colour-v4") === -1) {
 			localStorage.removeItem(key);
 		}
 	} catch (err) {

@@ -467,7 +467,7 @@
 }
 
 .spa-page .spa-rank-bar {
-	background: var(--primary, #2490ef);
+	background: #2f5bd3;
 }
 
 .spa-page .spa-target-bar {
@@ -554,7 +554,7 @@
 	background: var(--subtle-fg, #f3f3f3);
 }
 
-/* spa-colour-v3 */
+/* spa-colour-v4 */
 .spa-page .spa-status-banner {
 	background: #fff;
 	border: 1px solid #e3e7ee;
@@ -657,22 +657,25 @@
 .spa-page .spa-month-bar {
 	display: block;
 	width: 100%;
-	background: #d0d0d0;
+	background: #c4413a;
 }
 
 .spa-page .spa-month-bar.spa-band-green,
-.spa-page .spa-target-bar.spa-band-green {
-	background: #1f8a5b;
+.spa-page .spa-target-bar.spa-band-green,
+.spa-page .spa-hbar.spa-band-green {
+	background: #1f8a5b !important;
 }
 
 .spa-page .spa-month-bar.spa-band-amber,
-.spa-page .spa-target-bar.spa-band-amber {
-	background: #c98a12;
+.spa-page .spa-target-bar.spa-band-amber,
+.spa-page .spa-hbar.spa-band-amber {
+	background: #c98a12 !important;
 }
 
 .spa-page .spa-month-bar.spa-band-red,
-.spa-page .spa-target-bar.spa-band-red {
-	background: #c4413a;
+.spa-page .spa-target-bar.spa-band-red,
+.spa-page .spa-hbar.spa-band-red {
+	background: #c4413a !important;
 }
 
 .spa-page .spa-month-bar-label {
@@ -852,4 +855,47 @@
 
 .spa-page .spa-mom-card {
 	margin-bottom: 0;
+}
+
+.spa-page .spa-hbar-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.spa-page .spa-hbar-row {
+	display: grid;
+	grid-template-columns: minmax(6.5rem, 8.5rem) minmax(4rem, 1fr) minmax(7rem, auto);
+	align-items: center;
+	gap: 8px;
+	min-height: 26px;
+}
+
+.spa-page .spa-hbar-label {
+	text-align: right;
+	font-size: 12px;
+	color: #1d2433;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.spa-page .spa-hbar-track {
+	height: 17px;
+	background: transparent;
+}
+
+.spa-page .spa-hbar {
+	display: block;
+	height: 100%;
+	background: #2f5bd3;
+	border-radius: 3px;
+	min-width: 2px;
+}
+
+.spa-page .spa-hbar-meta {
+	font-size: 11.5px;
+	color: #6b7385;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
 }

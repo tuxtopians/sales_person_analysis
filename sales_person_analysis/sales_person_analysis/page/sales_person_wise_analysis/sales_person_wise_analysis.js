@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v3
+// spa-colour-v4
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -1196,6 +1196,13 @@ class SalesPersonWiseAnalysis {
 		return achievement_pct(actual, target, pace);
 	}
 
+	bar_pct(actual, target, pace, max_actual) {
+		const pct = achievement_pct(actual, target, pace);
+		if (pct != null) return pct;
+		if (flt(max_actual) > 0) return (flt(actual) / flt(max_actual)) * 100;
+		return null;
+	}
+
 	kpi_cards(currency) {
 		const dash = this.dashboard || {};
 		const actual = format_currency(flt(dash.period_actual), currency);
@@ -1268,16 +1275,18 @@ class SalesPersonWiseAnalysis {
 		const pace = this.dashboard_month_pace();
 		const cols = months
 			.map((row) => {
-				const height = max_actual ? Math.max(4, (flt(row.actual) / max_actual) * 100) : 4;
-				const pct = this.cell_pct(row.actual, row.target, pace);
-				const tone = band_class(pct);
-				const fill = BAND_FILL[tone] || "#d0d0d0";
+				const actual = flt(row.actual);
+				const height = max_actual ? Math.max(8, (actual / max_actual) * 100) : 8;
+				const pct = this.bar_pct(actual, row.target, pace, max_actual);
+				const tone = band_class(pct) || (actual > 0 ? "spa-band-amber" : "");
+				const fill = BAND_FILL[tone] || "#c4413a";
+				const track = BAND_BG[tone] || "#eceff5";
 				return `<div class="spa-month-bar-col">
-					<div class="spa-month-bar-track">
-						<span class="spa-month-bar ${tone}" style="height: ${height}%; background: ${fill}"></span>
+					<div class="spa-month-bar-track" style="background-color: ${track}">
+						<span class="spa-month-bar ${tone}" style="height: ${height}%; background-color: ${fill} !important"></span>
 					</div>
 					<div class="spa-month-bar-label">${frappe.utils.escape_html(row.label || String(row.month))}</div>
-					<div class="spa-month-bar-amount">${format_currency(flt(row.actual), currency)}</div>
+					<div class="spa-month-bar-amount">${format_currency(actual, currency)}</div>
 					${band_pill(pct)}
 				</div>`;
 			})
@@ -1487,7 +1496,7 @@ class SalesPersonWiseAnalysis {
 					<div class="spa-mix-meta">${format_currency(flt(row.amount), currency)} · ${format_percent(
 						row.share
 					)}</div>
-					<div class="spa-rank-bar-wrap spa-mini-bar"><span class="spa-rank-bar" style="width: ${width}%"></span></div>
+					<div class="spa-rank-bar-wrap spa-mini-bar"><span class="spa-rank-bar spa-hbar" style="width: ${width}%; background-color: ${BAND_FILL[band_class(width)] || "#2f5bd3"} !important"></span></div>
 					${tops}
 				</div>`;
 			})
@@ -1495,6 +1504,41 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${title}</div>
 			<div class="spa-mini-grid">${cards}</div>
+		</div>`;
+	}
+
+	mix_hbar(title, rows, currency) {
+		const list = rows || [];
+		if (!list.length) {
+			return `<div class="spa-dash-block">
+				<div class="spa-dash-heading">${title}</div>
+				<div class="spa-muted">${__("No sales found for the selected filters.")}</div>
+			</div>`;
+		}
+		const max = Math.max(0, ...list.map((row) => flt(row.amount)));
+		const items = list
+			.map((row, index) => {
+				const amount = flt(row.amount);
+				const width = max ? Math.max(2, (amount / max) * 100) : 2;
+				const pct = max ? (amount / max) * 100 : null;
+				const tone = band_class(pct);
+				const fill = BAND_FILL[tone] || "#2f5bd3";
+				const opacity = Math.max(0.45, 1 - index * 0.055);
+				const name = frappe.utils.escape_html(row.name || "");
+				return `<div class="spa-hbar-row">
+					<div class="spa-hbar-label" title="${name}">${name}</div>
+					<div class="spa-hbar-track">
+						<span class="spa-hbar ${tone}" style="width: ${width}%; background-color: ${fill} !important; opacity: ${opacity}"></span>
+					</div>
+					<div class="spa-hbar-meta">${format_currency(amount, currency)} · ${format_percent(
+						row.share
+					)}</div>
+				</div>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${title}</div>
+			<div class="spa-hbar-list">${items}</div>
 		</div>`;
 	}
 
@@ -1630,8 +1674,12 @@ class SalesPersonWiseAnalysis {
 			${this.heatmap(currency)}
 			${this.focus_block(currency)}
 			<div class="spa-mix-grid">
-				${this.mix_bars(__("Sales by item group"), this.dashboard.categories, currency)}
-				${this.mix_bars(__("Top brands"), this.dashboard.brands, currency)}
+				${this.mix_hbar(__("Sales by item group"), this.dashboard.categories, currency)}
+				${
+					(this.dashboard && this.dashboard.view) === "person"
+						? this.mix_bars(__("Top brands"), this.dashboard.brands, currency)
+						: this.mix_hbar(__("Top brands"), this.dashboard.brands, currency)
+				}
 			</div>
 			${this.matrix_table(__("Person × Item Group"), this.dashboard.person_categories, currency)}
 			${this.matrix_table(__("Person × Brand"), this.dashboard.person_brands, currency)}
