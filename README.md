@@ -49,6 +49,16 @@ The sales person is the one on the credit note's Sales Team, and role scope appl
 
 Sales Order has no credit note. A return does not change the submitted order total, so Sales Order mode stays the order amounts only.
 
+## Team and person summary
+
+The page has three tabs. **Analysis** is the customer / invoice / item table. **Dashboard** is the team and person tracker. **Month on Month** is each month’s sales, target, achievement, and change vs the previous calendar month. Filters at the top apply to every tab. January compares with December of the previous year.
+
+All Sales Persons is the team view: KPIs (sales incl. VAT, target, achievement, document count) and a ranking bar per sales person. Click a ranking row to open that person’s tracker. One selected sales person shows that person’s KPIs, target bar, and a monthly actual series.
+
+Targets are **Sales Person → Target Detail** for fiscal years that overlap the selected calendar months. A Monthly Distribution on the target row splits the annual amount across those months; otherwise each in-range month is one twelfth. An item-group chip uses matching target rows, or the overall (blank item group) target when none match.
+
+Team actuals still count each document once. A person row is the same amount as clicking that person’s chip.
+
 ## Weeks
 
 Week filters are Sunday-Saturday calendar weeks inside the month (not fixed blocks of days 1-7, 8-14, ...). Week 1 contains the 1st and ends on Saturday. A month can span six weeks, so weeks 1-6 are available. With one month selected, a chip shows that week's dates, for example `Week 1 (1-3 Oct)` in October 2026. The week start is `WEEK_START_DAYOFWEEK` in `sales_person_analysis/constants.py` (MariaDB `DAYOFWEEK`: 1 = Sunday). Set it to 2 for Monday-start weeks.

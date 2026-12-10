@@ -36,6 +36,7 @@ class SalesPersonWiseAnalysis {
 			expand_weeks: false,
 			expand_item_groups: false,
 			item_group_search: "",
+			tab: "analysis",
 		};
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
@@ -63,6 +64,18 @@ class SalesPersonWiseAnalysis {
 			currency: "",
 		};
 
+		this.summary = {
+			view: "team",
+			sales_person: null,
+			actual: 0,
+			target: 0,
+			achievement: null,
+			document_count: 0,
+			people: [],
+			months: [],
+			currency: "",
+		};
+
 		this.make_actions();
 		this.$root = $('<div class="spa-page"></div>').appendTo(page.main);
 		this.render_shell();
@@ -86,10 +99,23 @@ class SalesPersonWiseAnalysis {
 				<div class="spa-filter-row spa-week-row"></div>
 				<div class="spa-filter-row spa-item-group-row"></div>
 			</div>
-			<div class="spa-table-section">
+			<div class="spa-tabs" role="tablist">
+				<button type="button" class="spa-tab is-active" data-tab="analysis" role="tab" aria-selected="true">
+					${__("Analysis")}
+				</button>
+				<button type="button" class="spa-tab" data-tab="dashboard" role="tab" aria-selected="false">
+					${__("Dashboard")}
+				</button>
+				<button type="button" class="spa-tab" data-tab="month_on_month" role="tab" aria-selected="false">
+					${__("Month on Month")}
+				</button>
+			</div>
+			<div class="spa-summary-section spa-tab-panel spa-hidden" data-tab-panel="dashboard"></div>
+			<div class="spa-mom-section spa-tab-panel spa-hidden" data-tab-panel="month_on_month"></div>
+			<div class="spa-table-section spa-tab-panel" data-tab-panel="analysis">
 				<div class="spa-table-header">
 					<div class="spa-table-title">
-						<span class="spa-group-title">${__("Customer Wise Sales")}</span>
+						<span class="spa-analysis-title">${__("Customer Wise Sales")}</span>
 						<span class="spa-count-badge spa-count">0 ${__("customers")}</span>
 					</div>
 					<div class="spa-table-header-actions">
@@ -124,6 +150,7 @@ class SalesPersonWiseAnalysis {
 		this.bind_filter_events();
 		this.render_group_by();
 		this.render_filters();
+		this.render_tabs();
 		this.render_table();
 	}
 
@@ -270,8 +297,33 @@ class SalesPersonWiseAnalysis {
 			if (!group_by || group_by === this.state.group_by) return;
 			this.state.group_by = group_by;
 			this.state.page = 1;
-			this.$root.find(".spa-group-title").text(this.group_title());
+			this.$root.find(".spa-analysis-title").text(this.group_title());
 			this.refresh();
+		});
+
+		this.$root.on("click", ".spa-tabs [data-tab]", (e) => {
+			const tab = String($(e.currentTarget).data("tab") || "");
+			if (!tab || tab === this.state.tab) return;
+			this.state.tab = tab;
+			this.render_tabs();
+		});
+
+		this.$root.on("click", "[data-summary-person]", (e) => {
+			if (this.restriction && this.restriction.read_only) return;
+			const name = String($(e.currentTarget).data("summary-person") || "");
+			if (!name) return;
+			this.state.sales_persons = [name];
+			this.state.page = 1;
+			this.render_sales_persons();
+			this.schedule_refresh();
+		});
+
+		this.$root.on("click", "[data-summary-all]", () => {
+			if (this.restriction && this.restriction.read_only) return;
+			this.state.sales_persons = [];
+			this.state.page = 1;
+			this.render_sales_persons();
+			this.schedule_refresh();
 		});
 	}
 
@@ -411,7 +463,22 @@ class SalesPersonWiseAnalysis {
 		this.$root.find(".spa-group-by").html(
 			`<legend class="spa-group-by-legend">${__("Group by")}</legend>${options}`
 		);
-		this.$root.find(".spa-group-title").text(this.group_title());
+		this.$root.find(".spa-analysis-title").text(this.group_title());
+	}
+
+	render_tabs() {
+		const allowed = ["analysis", "dashboard", "month_on_month"];
+		const tab = allowed.includes(this.state.tab) ? this.state.tab : "analysis";
+		this.state.tab = tab;
+		this.$root.find(".spa-tabs [data-tab]").each((_, el) => {
+			const $el = $(el);
+			const selected = $el.data("tab") === tab;
+			$el.toggleClass("is-active", selected).attr("aria-selected", selected ? "true" : "false");
+		});
+		this.$root.find("[data-tab-panel]").each((_, el) => {
+			const $el = $(el);
+			$el.toggleClass("spa-hidden", $el.data("tab-panel") !== tab);
+		});
 	}
 
 	render_doctypes() {
@@ -669,21 +736,30 @@ class SalesPersonWiseAnalysis {
 		this.render_loading();
 
 		try {
-			const message = await frappe.xcall(
-				"sales_person_analysis.api.analysis.get_customer_wise_sales",
-				{ filters: this.get_filters() }
-			);
+			const filters = this.get_filters();
+			const [message, summary] = await Promise.all([
+				frappe.xcall("sales_person_analysis.api.analysis.get_customer_wise_sales", {
+					filters,
+				}),
+				frappe.xcall("sales_person_analysis.api.summary.get_sales_person_summary", {
+					filters,
+				}),
+			]);
 			if (request_id !== this.request_id) return;
 			this.data = message;
-			this.options.currency = message.currency || this.options.currency;
+			this.summary = summary;
+			this.options.currency = message.currency || summary.currency || this.options.currency;
 			this.render_table();
+			this.render_summary();
+			this.render_month_on_month();
 		} catch (err) {
 			if (request_id !== this.request_id) return;
 			console.error(err);
 			const text = server_message(err, __("Could not load sales data. Please try again."));
-			this.$root.find(".spa-table-body").html(
-				`<div class="spa-error">${frappe.utils.escape_html(text)}</div>`
-			);
+			const error = `<div class="spa-error">${frappe.utils.escape_html(text)}</div>`;
+			this.$root.find(".spa-table-body").html(error);
+			this.$root.find(".spa-summary-section").html(error);
+			this.$root.find(".spa-mom-section").html(error);
 		} finally {
 			if (request_id === this.request_id) {
 				this.loading = false;
@@ -695,7 +771,10 @@ class SalesPersonWiseAnalysis {
 	}
 
 	render_loading() {
-		this.$root.find(".spa-table-body").html(`<div class="spa-loading">${__("Loading...")}</div>`);
+		const loading = `<div class="spa-loading">${__("Loading...")}</div>`;
+		this.$root.find(".spa-table-body").html(loading);
+		this.$root.find(".spa-summary-section").html(loading);
+		this.$root.find(".spa-mom-section").html(loading);
 	}
 
 	table_identity_headers() {
@@ -794,10 +873,162 @@ class SalesPersonWiseAnalysis {
 		}
 	}
 
+	kpi_cards(currency) {
+		const actual = format_currency(flt(this.summary.actual), currency);
+		const target = format_currency(flt(this.summary.target), currency);
+		const achievement = format_percent(this.summary.achievement);
+		const documents = cint(this.summary.document_count);
+		return `
+			<div class="spa-kpi-grid">
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Sales incl. VAT")}</div>
+					<div class="spa-kpi-value">${actual}</div>
+				</div>
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Target")}</div>
+					<div class="spa-kpi-value">${target}</div>
+				</div>
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Achievement")}</div>
+					<div class="spa-kpi-value">${achievement}</div>
+				</div>
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Documents")}</div>
+					<div class="spa-kpi-value">${documents}</div>
+				</div>
+			</div>
+		`;
+	}
+
+	render_summary() {
+		const currency = this.summary.currency || this.options.currency || "";
+		const selected = this.summary.sales_person;
+		const title = selected
+			? selected
+			: this.state.sales_persons.length
+				? __("Selected Sales Persons")
+				: __("All Sales Persons");
+		const show_all =
+			selected && !(this.restriction && this.restriction.read_only)
+				? `<button type="button" class="btn btn-default btn-sm" data-summary-all>${__(
+						"All Sales Persons"
+					)}</button>`
+				: "";
+		const people = this.summary.people || [];
+		const max_actual = Math.max(0, ...people.map((row) => flt(row.actual)));
+		const ranking = people
+			.map((row) => {
+				const width = max_actual ? Math.max(2, (flt(row.actual) / max_actual) * 100) : 0;
+				const name = frappe.utils.escape_html(row.sales_person);
+				return `<button type="button" class="spa-rank-row" data-summary-person="${name}">
+					<span class="spa-rank-name">${name}</span>
+					<span class="spa-rank-bar-wrap">
+						<span class="spa-rank-bar" style="width: ${width}%"></span>
+					</span>
+					<span class="spa-rank-amount">${format_currency(flt(row.actual), currency)}</span>
+					<span class="spa-rank-target">${format_percent(row.achievement)}</span>
+				</button>`;
+			})
+			.join("");
+		const achievement = flt(this.summary.achievement);
+		const bar_width = achievement ? Math.min(100, Math.max(0, achievement)) : 0;
+		const target_bar = `
+			<div class="spa-target-bar-block">
+				<div class="spa-target-bar-label">
+					<span>${__("Target")}</span>
+					<span>${format_currency(flt(this.summary.target), currency)} · ${format_percent(
+						this.summary.achievement
+					)}</span>
+				</div>
+				<div class="spa-target-bar-wrap">
+					<span class="spa-target-bar" style="width: ${bar_width}%"></span>
+				</div>
+			</div>
+		`;
+		const body = selected
+			? target_bar
+			: ranking
+				? `<div class="spa-rank-list">${ranking}</div>`
+				: `<div class="spa-empty">${__("No sales found for the selected filters.")}</div>`;
+
+		this.$root.find(".spa-summary-section").html(`
+			<div class="spa-summary-header">
+				<div class="spa-table-title">
+					<span class="spa-summary-title">${frappe.utils.escape_html(title)}</span>
+				</div>
+				${show_all}
+			</div>
+			${this.kpi_cards(currency)}
+			${body}
+		`);
+	}
+
+	render_month_on_month() {
+		const currency = this.summary.currency || this.options.currency || "";
+		const months = this.summary.months || [];
+		const title = this.summary.sales_person
+			? this.summary.sales_person
+			: __("Month on Month");
+		const headers = [
+			__("Month"),
+			__("Sales incl. VAT"),
+			__("Target"),
+			__("Achievement"),
+			__("Previous Month"),
+			__("Change"),
+			__("Change %"),
+		];
+		const header_html = headers
+			.map((label, idx) => {
+				const amount_class = idx === 0 ? "" : ' class="spa-col-amount"';
+				return `<th${amount_class}>${label}</th>`;
+			})
+			.join("");
+		const body = months.length
+			? months
+					.map((row) => {
+						const change = flt(row.change);
+						const change_class =
+							change > 0 ? "spa-change-up" : change < 0 ? "spa-change-down" : "";
+						const prev_label = `${row.previous_label || ""} ${row.previous_year || ""}`.trim();
+						return `<tr>
+							<td>${frappe.utils.escape_html(row.label || String(row.month))}</td>
+							<td class="spa-col-amount">${format_currency(flt(row.actual), currency)}</td>
+							<td class="spa-col-amount">${format_currency(flt(row.target), currency)}</td>
+							<td class="spa-col-amount">${format_percent(row.achievement)}</td>
+							<td class="spa-col-amount">${format_currency(flt(row.previous_actual), currency)}
+								<div class="spa-mom-prev">${frappe.utils.escape_html(prev_label)}</div>
+							</td>
+							<td class="spa-col-amount ${change_class}">${format_currency(change, currency)}</td>
+							<td class="spa-col-amount ${change_class}">${format_percent(row.change_percent)}</td>
+						</tr>`;
+					})
+					.join("")
+			: `<tr><td class="spa-empty" colspan="${headers.length}">${__(
+					"No sales found for the selected filters."
+				)}</td></tr>`;
+
+		this.$root.find(".spa-mom-section").html(`
+			<div class="spa-summary-header">
+				<div class="spa-table-title">
+					<span class="spa-summary-title">${frappe.utils.escape_html(title)}</span>
+				</div>
+			</div>
+			<div class="spa-table-wrap">
+				<table class="spa-table table">
+					<thead>
+						<tr>${header_html}</tr>
+					</thead>
+					<tbody>${body}</tbody>
+				</table>
+			</div>
+		`);
+	}
+
 	render_table() {
 		const currency = this.data.currency || this.options.currency || "";
 		const count = cint(this.data.customer_count);
-		this.$root.find(".spa-group-title").text(this.group_title());
+		this.$root.find(".spa-analysis-title").text(this.group_title());
 		this.$root.find(".spa-count").text(this.group_count_text(count));
 		this.render_totals(currency);
 
@@ -918,4 +1149,9 @@ function server_message(err, fallback) {
 	if (typeof err === "string" && err.trim()) return err;
 	if (err.message && String(err.message).trim()) return String(err.message);
 	return fallback;
+}
+
+function format_percent(value) {
+	if (value == null || value === "") return "—";
+	return `${flt(value, 2)}%`;
 }
