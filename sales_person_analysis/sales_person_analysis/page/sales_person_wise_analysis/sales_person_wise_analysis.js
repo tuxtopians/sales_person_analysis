@@ -1,6 +1,8 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
 
+const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
+
 frappe.pages["sales-person-wise-analysis"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({
 		parent: wrapper,
@@ -39,6 +41,7 @@ class SalesPersonWiseAnalysis {
 			tab: "dashboard",
 			dashboard_month: new Date().getMonth() + 1,
 		};
+		this.restore_head_filters();
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
 		this._syncing_header = false;
@@ -130,6 +133,7 @@ class SalesPersonWiseAnalysis {
 			const name = String($(e.currentTarget).val() || "");
 			this.state.sales_persons = name ? [name] : [];
 			this.state.page = 1;
+			this.save_head_filters();
 			this.render_sales_persons();
 			this.schedule_refresh();
 		});
@@ -137,6 +141,7 @@ class SalesPersonWiseAnalysis {
 			if (this._syncing_header) return;
 			this.state.year = String($(e.currentTarget).val() || this.state.year);
 			this.state.page = 1;
+			this.save_head_filters();
 			this.refresh_period_options()
 				.catch(() => {
 					this.options.period.week_labels = {};
@@ -155,6 +160,7 @@ class SalesPersonWiseAnalysis {
 			this.state.half = "All";
 			this.state.quarter = "All";
 			this.state.page = 1;
+			this.save_head_filters();
 			this.apply_months_from_dashboard();
 			this.render_date_controls();
 			this.render_months();
@@ -181,6 +187,38 @@ class SalesPersonWiseAnalysis {
 				"Dec",
 			]
 		);
+	}
+
+	restore_head_filters() {
+		try {
+			const raw = localStorage.getItem(HEAD_FILTERS_KEY);
+			if (!raw) return;
+			const stored = JSON.parse(raw);
+			if (!stored || typeof stored !== "object") return;
+			const month = cint(stored.dashboard_month);
+			if (month >= 0 && month <= 12) {
+				this.state.dashboard_month = month;
+			}
+			if (typeof stored.year === "string" && /^\d{4}$/.test(stored.year)) {
+				this.state.year = stored.year;
+			}
+		} catch (err) {
+			// Ignore unreadable localStorage (private mode, bad JSON).
+		}
+	}
+
+	save_head_filters() {
+		try {
+			localStorage.setItem(
+				HEAD_FILTERS_KEY,
+				JSON.stringify({
+					year: String(this.state.year),
+					dashboard_month: cint(this.state.dashboard_month),
+				})
+			);
+		} catch (err) {
+			// Ignore quota / private-mode write failures.
+		}
 	}
 
 	apply_months_from_dashboard() {
@@ -244,14 +282,7 @@ class SalesPersonWiseAnalysis {
 			.map((label, idx) => `<option value="${idx + 1}">${__(label)}</option>`)
 			.join("");
 		$period.html(period_html);
-		let period_val = cint(this.state.dashboard_month);
-		if (this.state.months.length === 1) {
-			const idx = labels.indexOf(this.state.months[0]);
-			if (idx >= 0) period_val = idx + 1;
-		} else if (this.state.months.length > 1) {
-			period_val = 0;
-		}
-		$period.val(String(period_val));
+		$period.val(String(cint(this.state.dashboard_month)));
 		this._syncing_header = false;
 	}
 
@@ -556,10 +587,10 @@ class SalesPersonWiseAnalysis {
 				this.options.item_groups.includes(n)
 			);
 			await this.refresh_period_options();
-			if (!this.state.months.length && cint(this.state.dashboard_month)) {
-				const name = this.period_month_labels()[cint(this.state.dashboard_month) - 1];
-				if (name) this.state.months = [name];
+			if (this.state.dashboard_month == null || this.state.dashboard_month === "") {
+				this.state.dashboard_month = new Date().getMonth() + 1;
 			}
+			this.apply_months_from_dashboard();
 			this.render_filters();
 			return true;
 		} catch (err) {
@@ -953,6 +984,7 @@ class SalesPersonWiseAnalysis {
 			this.render_table();
 			this.render_summary();
 			this.render_month_on_month();
+			this.save_head_filters();
 		} catch (err) {
 			if (request_id !== this.request_id) return;
 			console.error(err);
@@ -1813,6 +1845,7 @@ class SalesPersonWiseAnalysis {
 			item_group_search: "",
 			dashboard_month: new Date().getMonth() + 1,
 		};
+		this.save_head_filters();
 		const loaded = await this.load_filter_options();
 		if (loaded !== false) this.refresh();
 	}
