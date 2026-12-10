@@ -12,6 +12,10 @@
 	margin-bottom: 1.25rem;
 }
 
+.spa-page .spa-tab-panel[data-tab-panel="analysis"] .spa-filter-panel {
+	margin-bottom: 1.25rem;
+}
+
 .spa-page .spa-tabs {
 	display: flex;
 	align-items: stretch;

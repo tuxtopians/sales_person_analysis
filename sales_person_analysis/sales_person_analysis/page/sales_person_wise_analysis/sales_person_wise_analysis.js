@@ -91,14 +91,6 @@ class SalesPersonWiseAnalysis {
 
 	render_shell() {
 		this.$root.html(`
-			<div class="spa-filter-panel">
-				<div class="spa-filter-row spa-doctype-row"></div>
-				<div class="spa-filter-row spa-sales-person-row"></div>
-				<div class="spa-filter-row spa-date-row"></div>
-				<div class="spa-filter-row spa-month-row"></div>
-				<div class="spa-filter-row spa-week-row"></div>
-				<div class="spa-filter-row spa-item-group-row"></div>
-			</div>
 			<div class="spa-tabs" role="tablist">
 				<button type="button" class="spa-tab is-active" data-tab="analysis" role="tab" aria-selected="true">
 					${__("Analysis")}
@@ -112,34 +104,44 @@ class SalesPersonWiseAnalysis {
 			</div>
 			<div class="spa-summary-section spa-tab-panel spa-hidden" data-tab-panel="dashboard"></div>
 			<div class="spa-mom-section spa-tab-panel spa-hidden" data-tab-panel="month_on_month"></div>
-			<div class="spa-table-section spa-tab-panel" data-tab-panel="analysis">
-				<div class="spa-table-header">
-					<div class="spa-table-title">
-						<span class="spa-analysis-title">${__("Customer Wise Sales")}</span>
-						<span class="spa-count-badge spa-count">0 ${__("customers")}</span>
-					</div>
-					<div class="spa-table-header-actions">
-						<fieldset class="spa-group-by"></fieldset>
-						<button type="button" class="btn btn-default btn-sm spa-export-btn">
-							<span class="octicon octicon-desktop-download"></span> ${__("Export")}
-						</button>
-					</div>
+			<div class="spa-tab-panel" data-tab-panel="analysis">
+				<div class="spa-filter-panel">
+					<div class="spa-filter-row spa-doctype-row"></div>
+					<div class="spa-filter-row spa-sales-person-row"></div>
+					<div class="spa-filter-row spa-date-row"></div>
+					<div class="spa-filter-row spa-month-row"></div>
+					<div class="spa-filter-row spa-week-row"></div>
+					<div class="spa-filter-row spa-item-group-row"></div>
 				</div>
-				<div class="spa-table-body"></div>
-				<div class="spa-table-footer">
-					<div class="spa-pagination"></div>
-					<div class="spa-totals">
-						<div class="spa-grand-total">
-							${__("Grand Total (incl. VAT)")}
-							<span class="spa-amount">0</span>
+				<div class="spa-table-section">
+					<div class="spa-table-header">
+						<div class="spa-table-title">
+							<span class="spa-analysis-title">${__("Customer Wise Sales")}</span>
+							<span class="spa-count-badge spa-count">0 ${__("customers")}</span>
 						</div>
-						<div class="spa-grand-total spa-payment-pending-total" style="display: none">
-							${__("Payment Pending")}
-							<span class="spa-amount">0</span>
+						<div class="spa-table-header-actions">
+							<fieldset class="spa-group-by"></fieldset>
+							<button type="button" class="btn btn-default btn-sm spa-export-btn">
+								<span class="octicon octicon-desktop-download"></span> ${__("Export")}
+							</button>
 						</div>
-						<div class="spa-grand-total spa-delivery-pending-total" style="display: none">
-							${__("Delivery Pending")}
-							<span class="spa-amount">0</span>
+					</div>
+					<div class="spa-table-body"></div>
+					<div class="spa-table-footer">
+						<div class="spa-pagination"></div>
+						<div class="spa-totals">
+							<div class="spa-grand-total">
+								${__("Grand Total (incl. VAT)")}
+								<span class="spa-amount">0</span>
+							</div>
+							<div class="spa-grand-total spa-payment-pending-total" style="display: none">
+								${__("Payment Pending")}
+								<span class="spa-amount">0</span>
+							</div>
+							<div class="spa-grand-total spa-delivery-pending-total" style="display: none">
+								${__("Delivery Pending")}
+								<span class="spa-amount">0</span>
+							</div>
 						</div>
 					</div>
 				</div>
