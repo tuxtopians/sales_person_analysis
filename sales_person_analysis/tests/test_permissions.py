@@ -10,6 +10,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import getdate
 
 from sales_person_analysis.api.analysis import get_customer_wise_sales, get_filter_options
+from sales_person_analysis.api.dashboard import get_sales_person_dashboard
 from sales_person_analysis.api.summary import get_sales_person_summary
 from sales_person_analysis.tests import utils as tu
 
@@ -74,6 +75,8 @@ class TestAnalysisPermissions(IntegrationTestCase):
 			self.assertEqual(result["doctype"], "Sales Invoice")
 			summary = get_sales_person_summary({"doctype": "Sales Invoice", "year": getdate().year})
 			self.assertEqual(summary["doctype"], "Sales Invoice")
+			dashboard = get_sales_person_dashboard({"doctype": "Sales Invoice", "year": getdate().year})
+			self.assertEqual(dashboard["doctype"], "Sales Invoice")
 
 	def test_guest_cannot_call_without_permission(self):
 		# Whitelisted methods still check has_permission; Guest lacks SI read.
@@ -81,5 +84,7 @@ class TestAnalysisPermissions(IntegrationTestCase):
 		try:
 			with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
 				get_customer_wise_sales({"doctype": "Sales Invoice", "year": getdate().year})
+			with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
+				get_sales_person_dashboard({"doctype": "Sales Invoice", "year": getdate().year})
 		finally:
 			frappe.set_user("Administrator")

@@ -37,6 +37,7 @@ class SalesPersonWiseAnalysis {
 			expand_item_groups: false,
 			item_group_search: "",
 			tab: "dashboard",
+			dashboard_month: new Date().getMonth() + 1,
 		};
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
@@ -73,6 +74,22 @@ class SalesPersonWiseAnalysis {
 			document_count: 0,
 			people: [],
 			months: [],
+			currency: "",
+		};
+
+		this.dashboard = {
+			view: "team",
+			sales_person: null,
+			dashboard_month: this.state.dashboard_month,
+			customers: [],
+			categories: [],
+			brands: [],
+			people: [],
+			months: [],
+			focus: {},
+			detail: [],
+			person_categories: { keys: [], rows: [] },
+			person_brands: { keys: [], rows: [] },
 			currency: "",
 		};
 
@@ -325,6 +342,13 @@ class SalesPersonWiseAnalysis {
 			this.state.sales_persons = [];
 			this.state.page = 1;
 			this.render_sales_persons();
+			this.schedule_refresh();
+		});
+
+		this.$root.on("click", "[data-dashboard-month]", (e) => {
+			const month = cint($(e.currentTarget).data("dashboard-month"));
+			if (month === this.state.dashboard_month) return;
+			this.state.dashboard_month = month;
 			this.schedule_refresh();
 		});
 	}
@@ -739,18 +763,26 @@ class SalesPersonWiseAnalysis {
 
 		try {
 			const filters = this.get_filters();
-			const [message, summary] = await Promise.all([
+			const dashboard_filters = {
+				...filters,
+				dashboard_month: this.state.dashboard_month,
+			};
+			const [message, summary, dashboard] = await Promise.all([
 				frappe.xcall("sales_person_analysis.api.analysis.get_customer_wise_sales", {
 					filters,
 				}),
 				frappe.xcall("sales_person_analysis.api.summary.get_sales_person_summary", {
 					filters,
 				}),
+				frappe.xcall("sales_person_analysis.api.dashboard.get_sales_person_dashboard", {
+					filters: dashboard_filters,
+				}),
 			]);
 			if (request_id !== this.request_id) return;
 			this.data = message;
 			this.summary = summary;
-			this.options.currency = message.currency || summary.currency || this.options.currency;
+			this.dashboard = dashboard;
+			this.options.currency = message.currency || summary.currency || dashboard.currency || this.options.currency;
 			this.render_table();
 			this.render_summary();
 			this.render_month_on_month();
@@ -875,84 +907,463 @@ class SalesPersonWiseAnalysis {
 		}
 	}
 
+	map_month_value(map, month) {
+		const src = map || {};
+		return flt(src[month] ?? src[String(month)] ?? 0);
+	}
+
+	period_actual_of(person) {
+		if (!this.state.dashboard_month) return flt(person.actual);
+		return this.map_month_value(person.by_month, this.state.dashboard_month);
+	}
+
+	period_target_of(person) {
+		if (!this.state.dashboard_month) return flt(person.target);
+		return this.map_month_value(person.target_by_month, this.state.dashboard_month);
+	}
+
+	dashboard_month_chips() {
+		const months = this.options.period.months || [
+			"Jan",
+			"Feb",
+			"Mar",
+			"Apr",
+			"May",
+			"Jun",
+			"Jul",
+			"Aug",
+			"Sep",
+			"Oct",
+			"Nov",
+			"Dec",
+		];
+		const current = cint(this.state.dashboard_month);
+		let html = `<button type="button" class="spa-chip ${
+			current === 0 ? "is-selected" : ""
+		}" data-dashboard-month="0" aria-pressed="${current === 0}">${__("Full year")}</button>`;
+		html += months
+			.map((label, idx) => {
+				const month = idx + 1;
+				const selected = current === month;
+				return `<button type="button" class="spa-chip ${
+					selected ? "is-selected" : ""
+				}" data-dashboard-month="${month}" aria-pressed="${selected}">${__(label)}</button>`;
+			})
+			.join("");
+		return `<div class="spa-dash-months">${html}</div>`;
+	}
+
 	kpi_cards(currency) {
-		const actual = format_currency(flt(this.summary.actual), currency);
-		const target = format_currency(flt(this.summary.target), currency);
-		const achievement = format_percent(this.summary.achievement);
-		const documents = cint(this.summary.document_count);
+		const dash = this.dashboard || {};
+		const actual = format_currency(flt(dash.period_actual), currency);
+		const target = format_currency(flt(dash.period_target), currency);
+		const achievement = format_percent(dash.period_achievement);
+		const gap = flt(dash.focus && dash.focus.gap);
+		const exceeded = flt(dash.focus && dash.focus.exceeded);
+		const balance_label = exceeded > 0 ? __("Exceeded by") : __("Balance to target");
+		const balance = format_currency(exceeded > 0 ? exceeded : gap, currency);
+		const billed = `${cint(dash.customer_count)} · ${flt(dash.qty, 2)} ${__("units")}`;
+		const year_sales = format_currency(flt(dash.year_actual), currency);
 		return `
-			<div class="spa-kpi-grid">
-				<div class="spa-kpi">
-					<div class="spa-kpi-label">${__("Sales incl. VAT")}</div>
-					<div class="spa-kpi-value">${actual}</div>
-				</div>
+			<div class="spa-kpi-grid spa-kpi-grid-six">
 				<div class="spa-kpi">
 					<div class="spa-kpi-label">${__("Target")}</div>
 					<div class="spa-kpi-value">${target}</div>
 				</div>
 				<div class="spa-kpi">
-					<div class="spa-kpi-label">${__("Achievement")}</div>
-					<div class="spa-kpi-value">${achievement}</div>
+					<div class="spa-kpi-label">${__("Achieved")}</div>
+					<div class="spa-kpi-value">${actual}</div>
 				</div>
 				<div class="spa-kpi">
-					<div class="spa-kpi-label">${__("Documents")}</div>
-					<div class="spa-kpi-value">${documents}</div>
+					<div class="spa-kpi-label">${__("Achievement %")}</div>
+					<div class="spa-kpi-value">${band_pill(dash.period_achievement)}</div>
+				</div>
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${balance_label}</div>
+					<div class="spa-kpi-value">${balance}</div>
+				</div>
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Customers billed")}</div>
+					<div class="spa-kpi-value spa-kpi-value-sm">${frappe.utils.escape_html(billed)}</div>
+				</div>
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Year sales")}</div>
+					<div class="spa-kpi-value">${year_sales}</div>
 				</div>
 			</div>
 		`;
 	}
 
+	status_banner(currency) {
+		const focus = (this.dashboard && this.dashboard.focus) || {};
+		const pct = flt(this.dashboard.period_achievement);
+		const width = pct ? Math.min(100, Math.max(0, pct)) : 0;
+		const text = focus.status_text || "";
+		return `
+			<div class="spa-status-banner ${band_class(this.dashboard.period_achievement)}">
+				<div class="spa-status-text">${frappe.utils.escape_html(text)}</div>
+				<div class="spa-target-bar-wrap">
+					<span class="spa-target-bar" style="width: ${width}%"></span>
+				</div>
+			</div>
+		`;
+	}
+
+	month_bars(currency) {
+		const months = this.dashboard.months || [];
+		if (!months.length) return "";
+		const max_actual = Math.max(0, ...months.map((row) => flt(row.actual)));
+		const cols = months
+			.map((row) => {
+				const height = max_actual ? Math.max(4, (flt(row.actual) / max_actual) * 100) : 4;
+				return `<div class="spa-month-bar-col">
+					<div class="spa-month-bar-track">
+						<span class="spa-month-bar ${band_class(row.achievement)}" style="height: ${height}%"></span>
+					</div>
+					<div class="spa-month-bar-label">${frappe.utils.escape_html(row.label || String(row.month))}</div>
+					${band_pill(row.achievement)}
+				</div>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${__("Month by month")}</div>
+			<div class="spa-month-bars">${cols}</div>
+		</div>`;
+	}
+
+	leaderboard(currency) {
+		if ((this.dashboard && this.dashboard.view) === "person") return "";
+		const people = (this.dashboard.people || []).slice();
+		if (!people.length) return "";
+		people.sort((a, b) => this.period_actual_of(b) - this.period_actual_of(a));
+		const body = people
+			.map((row, idx) => {
+				const name = frappe.utils.escape_html(row.sales_person);
+				const period = this.period_actual_of(row);
+				const target = this.period_target_of(row);
+				const pct = target ? (period / target) * 100 : null;
+				return `<tr data-summary-person="${name}">
+					<td class="spa-col-num">${idx + 1}</td>
+					<td class="spa-mom-sticky">${name}</td>
+					<td class="spa-col-amount">${format_currency(period, currency)}</td>
+					<td class="spa-col-amount">${format_currency(target, currency)}</td>
+					<td class="spa-col-amount">${band_pill(pct)}</td>
+					<td class="spa-col-amount">${format_currency(flt(row.actual), currency)}</td>
+				</tr>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${__("Leaderboard")}</div>
+			<div class="spa-table-wrap">
+				<table class="spa-table table spa-click-rows">
+					<thead>
+						<tr>
+							<th class="spa-col-num">#</th>
+							<th>${__("Sales Person")}</th>
+							<th class="spa-col-amount">${__("Period sales")}</th>
+							<th class="spa-col-amount">${__("Period target")}</th>
+							<th class="spa-col-amount">${__("Achievement")}</th>
+							<th class="spa-col-amount">${__("Year sales")}</th>
+						</tr>
+					</thead>
+					<tbody>${body}</tbody>
+				</table>
+			</div>
+		</div>`;
+	}
+
+	heatmap(currency) {
+		if ((this.dashboard && this.dashboard.view) === "person") return "";
+		const people = this.dashboard.people || [];
+		const months = this.dashboard.months || [];
+		if (!people.length || !months.length) return "";
+		const ranked = people.slice().sort((a, b) => flt(b.actual) - flt(a.actual));
+		const header = months
+			.map(
+				(row) =>
+					`<th class="spa-col-amount">${frappe.utils.escape_html(row.label || String(row.month))}</th>`
+			)
+			.join("");
+		const body = ranked
+			.map((person, idx) => {
+				const name = frappe.utils.escape_html(person.sales_person);
+				const cells = months
+					.map((row) => {
+						const actual = this.map_month_value(person.by_month, row.month);
+						const target = this.map_month_value(person.target_by_month, row.month);
+						const pct = target ? (actual / target) * 100 : null;
+						return `<td class="spa-col-amount">${band_pill(pct)}</td>`;
+					})
+					.join("");
+				return `<tr data-summary-person="${name}">
+					<td class="spa-mom-sticky">${name}</td>
+					${cells}
+					<td class="spa-col-amount">${format_currency(flt(person.actual), currency)}</td>
+					<td class="spa-col-amount">${format_currency(flt(person.target), currency)}</td>
+					<td class="spa-col-amount">${band_pill(person.achievement)}</td>
+					<td class="spa-col-num">${idx + 1}</td>
+				</tr>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${__("Achievement heatmap")}</div>
+			<div class="spa-table-wrap">
+				<table class="spa-table table spa-mom-table spa-click-rows">
+					<thead>
+						<tr>
+							<th class="spa-mom-sticky">${__("Sales Person")}</th>
+							${header}
+							<th class="spa-col-amount">${__("YTD sales")}</th>
+							<th class="spa-col-amount">${__("YTD target")}</th>
+							<th class="spa-col-amount">${__("YTD %")}</th>
+							<th class="spa-col-amount">${__("Rank")}</th>
+						</tr>
+					</thead>
+					<tbody>${body}</tbody>
+				</table>
+			</div>
+		</div>`;
+	}
+
+	focus_block(currency) {
+		const focus = (this.dashboard && this.dashboard.focus) || {};
+		const person = (this.dashboard && this.dashboard.view) === "person";
+		const list = (rows, empty) => {
+			if (!rows || !rows.length) return `<div class="spa-muted">${empty}</div>`;
+			return `<ul class="spa-focus-list">${rows
+				.map((row) => {
+					const name = frappe.utils.escape_html(row.customer_name || row.customer || "");
+					const extra = row.suggest
+						? ` → ${frappe.utils.escape_html((row.suggest || []).join(", "))}`
+						: row.amount != null
+							? ` · ${format_currency(flt(row.amount), currency)}`
+							: "";
+					return `<li>${name}${extra}</li>`;
+				})
+				.join("")}</ul>`;
+		};
+		if (!person) {
+			const bullets = [];
+			if (focus.concentration) {
+				bullets.push(
+					`${__("Concentration")}: ${frappe.utils.escape_html(
+						focus.concentration.customer_name || focus.concentration.customer
+					)} (${format_percent(focus.concentration.share)})`
+				);
+			}
+			if (focus.strongest_category) {
+				bullets.push(`${__("Strongest item group")}: ${frappe.utils.escape_html(focus.strongest_category)}`);
+			}
+			if (focus.status_text) bullets.push(frappe.utils.escape_html(focus.status_text));
+			(focus.protect || []).slice(0, 3).forEach((row) => {
+				bullets.push(
+					`${__("Keep happy")}: ${frappe.utils.escape_html(row.customer_name || row.customer)}`
+				);
+			});
+			(focus.win_back || []).slice(0, 3).forEach((row) => {
+				bullets.push(
+					`${__("Win back")}: ${frappe.utils.escape_html(row.customer_name || row.customer)}`
+				);
+			});
+			if (!bullets.length) {
+				return `<div class="spa-dash-block"><div class="spa-dash-heading">${__("Focus")}</div>
+					<div class="spa-muted">${__("No focus items for this period.")}</div></div>`;
+			}
+			return `<div class="spa-dash-block">
+				<div class="spa-dash-heading">${__("Focus")}</div>
+				<ul class="spa-focus-list">${bullets.map((item) => `<li>${item}</li>`).join("")}</ul>
+			</div>`;
+		}
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${__("Focus")}</div>
+			<div class="spa-focus-grid">
+				<div class="spa-focus-card">
+					<div class="spa-dash-heading">${__("Keep happy")}</div>
+					${list(focus.protect, __("No top customers this period."))}
+				</div>
+				<div class="spa-focus-card">
+					<div class="spa-dash-heading">${__("Win back")}</div>
+					${list(focus.win_back, __("No lapsed customers."))}
+				</div>
+				<div class="spa-focus-card">
+					<div class="spa-dash-heading">${__("Buying less")}</div>
+					${list(focus.dropping, __("No customers buying less than last month."))}
+				</div>
+				<div class="spa-focus-card">
+					<div class="spa-dash-heading">${__("Sell more groups")}</div>
+					${list(focus.cross_sell, __("No cross-sell suggestions."))}
+				</div>
+			</div>
+		</div>`;
+	}
+
+	mix_bars(title, rows, currency) {
+		const list = rows || [];
+		if (!list.length) {
+			return `<div class="spa-dash-block">
+				<div class="spa-dash-heading">${title}</div>
+				<div class="spa-muted">${__("No sales found for the selected filters.")}</div>
+			</div>`;
+		}
+		const max = Math.max(0, ...list.map((row) => flt(row.amount)));
+		const body = list
+			.map((row) => {
+				const width = max ? Math.max(4, (flt(row.amount) / max) * 100) : 0;
+				const tops = (row.top_customers || [])
+					.map((c) => frappe.utils.escape_html(c.customer_name || c.customer))
+					.join(", ");
+				return `<div class="spa-mix-row">
+					<div class="spa-mix-name">${frappe.utils.escape_html(row.name)}</div>
+					<div class="spa-rank-bar-wrap"><span class="spa-rank-bar" style="width: ${width}%"></span></div>
+					<div class="spa-mix-meta">${format_currency(flt(row.amount), currency)} · ${format_percent(
+						row.share
+					)}</div>
+					${tops ? `<div class="spa-muted">${tops}</div>` : ""}
+				</div>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${title}</div>
+			${body}
+		</div>`;
+	}
+
+	matrix_table(title, matrix, currency) {
+		const keys = (matrix && matrix.keys) || [];
+		const rows = (matrix && matrix.rows) || [];
+		if (!keys.length || !rows.length) return "";
+		const header = keys
+			.map((key) => `<th class="spa-col-amount">${frappe.utils.escape_html(key)}</th>`)
+			.join("");
+		const body = rows
+			.map((row) => {
+				const cells = keys
+					.map((key) => {
+						const map = row.cells || {};
+						const value = map[key] ?? map[String(key)] ?? 0;
+						return `<td class="spa-col-amount">${format_currency(flt(value), currency)}</td>`;
+					})
+					.join("");
+				return `<tr>
+					<td class="spa-mom-sticky">${frappe.utils.escape_html(row.sales_person)}</td>
+					${cells}
+					<td class="spa-col-amount">${format_currency(flt(row.total), currency)}</td>
+				</tr>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${title}</div>
+			<div class="spa-table-wrap">
+				<table class="spa-table table spa-mom-table">
+					<thead>
+						<tr>
+							<th class="spa-mom-sticky">${__("Sales Person")}</th>
+							${header}
+							<th class="spa-col-amount">${__("Total")}</th>
+						</tr>
+					</thead>
+					<tbody>${body}</tbody>
+				</table>
+			</div>
+		</div>`;
+	}
+
+	customer_table(currency) {
+		const rows = this.dashboard.customers || [];
+		if (!rows.length) {
+			return `<div class="spa-dash-block">
+				<div class="spa-dash-heading">${__("Top customers")}</div>
+				<div class="spa-muted">${__("No sales found for the selected filters.")}</div>
+			</div>`;
+		}
+		const body = rows
+			.map((row, idx) => {
+				const star = row.key_account ? " ★" : "";
+				const name = frappe.utils.escape_html(row.customer_name || row.customer || "");
+				const link = row.customer
+					? `<a href="/app/customer/${encodeURIComponent(row.customer)}">${name}</a>`
+					: name;
+				return `<tr>
+					<td class="spa-col-num">${idx + 1}</td>
+					<td>${link}${star}</td>
+					<td class="spa-col-amount">${cint(row.document_count)}</td>
+					<td class="spa-col-amount">${format_currency(flt(row.amount), currency)}</td>
+					<td class="spa-col-amount">${format_percent(row.share)}</td>
+					<td class="spa-col-amount">${format_currency(flt(row.ytd), currency)}</td>
+				</tr>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${__("Top customers")}</div>
+			<div class="spa-table-wrap">
+				<table class="spa-table table">
+					<thead>
+						<tr>
+							<th class="spa-col-num">#</th>
+							<th>${__("Customer")}</th>
+							<th class="spa-col-amount">${__("Invoices")}</th>
+							<th class="spa-col-amount">${__("Sales")}</th>
+							<th class="spa-col-amount">${__("Share")}</th>
+							<th class="spa-col-amount">${__("Year sales")}</th>
+						</tr>
+					</thead>
+					<tbody>${body}</tbody>
+				</table>
+			</div>
+		</div>`;
+	}
+
+	detail_table(currency) {
+		if ((this.dashboard && this.dashboard.view) !== "person") return "";
+		const rows = this.dashboard.detail || [];
+		if (!rows.length) return "";
+		const body = rows
+			.map((row) => {
+				const name = frappe.utils.escape_html(row.customer_name || row.customer || "");
+				return `<tr>
+					<td>${name}</td>
+					<td>${frappe.utils.escape_html(row.brand || "")}</td>
+					<td>${frappe.utils.escape_html(row.item_group || "")}</td>
+					<td class="spa-col-amount">${flt(row.qty, 2)}</td>
+					<td class="spa-col-amount">${format_currency(flt(row.amount), currency)}</td>
+					<td class="spa-col-amount">${frappe.utils.escape_html(row.last_date || "")}</td>
+				</tr>`;
+			})
+			.join("");
+		return `<div class="spa-dash-block">
+			<div class="spa-dash-heading">${__("Customer, brand, item group")}</div>
+			<div class="spa-table-wrap">
+				<table class="spa-table table">
+					<thead>
+						<tr>
+							<th>${__("Customer")}</th>
+							<th>${__("Brand")}</th>
+							<th>${__("Item Group")}</th>
+							<th class="spa-col-amount">${__("Qty")}</th>
+							<th class="spa-col-amount">${__("Amount")}</th>
+							<th class="spa-col-amount">${__("Last date")}</th>
+						</tr>
+					</thead>
+					<tbody>${body}</tbody>
+				</table>
+			</div>
+		</div>`;
+	}
+
 	render_summary() {
-		const currency = this.summary.currency || this.options.currency || "";
-		const selected = this.summary.sales_person;
+		const currency = this.dashboard.currency || this.summary.currency || this.options.currency || "";
+		const selected = this.dashboard.sales_person || this.summary.sales_person;
 		const title = selected
-			? selected
+			? `${selected} ${__("tracker")}`
 			: this.state.sales_persons.length
 				? __("Selected Sales Persons")
-				: __("All Sales Persons");
+				: __("Team dashboard");
 		const show_all =
 			selected && !(this.restriction && this.restriction.read_only)
 				? `<button type="button" class="btn btn-default btn-sm" data-summary-all>${__(
 						"All Sales Persons"
 					)}</button>`
 				: "";
-		const people = this.summary.people || [];
-		const max_actual = Math.max(0, ...people.map((row) => flt(row.actual)));
-		const ranking = people
-			.map((row) => {
-				const width = max_actual ? Math.max(2, (flt(row.actual) / max_actual) * 100) : 0;
-				const name = frappe.utils.escape_html(row.sales_person);
-				return `<button type="button" class="spa-rank-row" data-summary-person="${name}">
-					<span class="spa-rank-name">${name}</span>
-					<span class="spa-rank-bar-wrap">
-						<span class="spa-rank-bar" style="width: ${width}%"></span>
-					</span>
-					<span class="spa-rank-amount">${format_currency(flt(row.actual), currency)}</span>
-					<span class="spa-rank-target">${format_percent(row.achievement)}</span>
-				</button>`;
-			})
-			.join("");
-		const achievement = flt(this.summary.achievement);
-		const bar_width = achievement ? Math.min(100, Math.max(0, achievement)) : 0;
-		const target_bar = `
-			<div class="spa-target-bar-block">
-				<div class="spa-target-bar-label">
-					<span>${__("Target")}</span>
-					<span>${format_currency(flt(this.summary.target), currency)} · ${format_percent(
-						this.summary.achievement
-					)}</span>
-				</div>
-				<div class="spa-target-bar-wrap">
-					<span class="spa-target-bar" style="width: ${bar_width}%"></span>
-				</div>
-			</div>
-		`;
-		const body = selected
-			? target_bar
-			: ranking
-				? `<div class="spa-rank-list">${ranking}</div>`
-				: `<div class="spa-empty">${__("No sales found for the selected filters.")}</div>`;
-
 		this.$root.find(".spa-summary-section").html(`
 			<div class="spa-summary-header">
 				<div class="spa-table-title">
@@ -960,8 +1371,26 @@ class SalesPersonWiseAnalysis {
 				</div>
 				${show_all}
 			</div>
+			${this.dashboard_month_chips()}
+			<div class="spa-dash-note">
+				${__(
+					"Green is 100% or more of target, amber is 70–99%, red is below 70%. Category is Item Group. Brand is Item Brand."
+				)}
+			</div>
 			${this.kpi_cards(currency)}
-			${body}
+			${this.status_banner(currency)}
+			${this.month_bars(currency)}
+			${this.leaderboard(currency)}
+			${this.heatmap(currency)}
+			${this.focus_block(currency)}
+			<div class="spa-mix-grid">
+				${this.mix_bars(__("Sales by item group"), this.dashboard.categories, currency)}
+				${this.mix_bars(__("Top brands"), this.dashboard.brands, currency)}
+			</div>
+			${this.matrix_table(__("Person × Item Group"), this.dashboard.person_categories, currency)}
+			${this.matrix_table(__("Person × Brand"), this.dashboard.person_brands, currency)}
+			${this.customer_table(currency)}
+			${this.detail_table(currency)}
 		`);
 	}
 
@@ -1195,6 +1624,7 @@ class SalesPersonWiseAnalysis {
 			expand_weeks: false,
 			expand_item_groups: false,
 			item_group_search: "",
+			dashboard_month: new Date().getMonth() + 1,
 		};
 		const loaded = await this.load_filter_options();
 		if (loaded !== false) this.refresh();
@@ -1220,4 +1650,17 @@ function server_message(err, fallback) {
 function format_percent(value) {
 	if (value == null || value === "") return "—";
 	return `${flt(value, 2)}%`;
+}
+
+function band_class(value) {
+	if (value == null || value === "") return "";
+	const pct = flt(value);
+	if (pct >= 100) return "spa-band-green";
+	if (pct >= 70) return "spa-band-amber";
+	return "spa-band-red";
+}
+
+function band_pill(value) {
+	if (value == null || value === "") return `<span class="spa-pill">—</span>`;
+	return `<span class="spa-pill ${band_class(value)}">${format_percent(value)}</span>`;
 }

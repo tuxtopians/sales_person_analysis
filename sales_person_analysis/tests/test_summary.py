@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_months, flt, getdate, today
+from frappe.utils import add_months, cint, flt, getdate, today
 
 from sales_person_analysis.api.analysis import get_customer_wise_sales
 from sales_person_analysis.api.summary import get_sales_person_summary
@@ -137,6 +137,9 @@ class TestSalesPersonSummary(IntegrationTestCase):
 		self.assertAlmostEqual(flt(summary["target"]), 100.0, places=2)
 		self.assertEqual(len(summary["months"]), 1)
 		self.assertAlmostEqual(flt(summary["months"][0]["target"]), 100.0, places=2)
+		month_num = cint(month_abbr)
+		self.assertTrue(summary["people"])
+		self.assertAlmostEqual(flt(summary["people"][0]["target_by_month"][month_num]), 100.0, places=2)
 
 	def test_item_group_chip_falls_back_to_overall_target(self):
 		item, customer = self._require_setup()

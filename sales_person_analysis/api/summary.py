@@ -567,6 +567,8 @@ def _merge_people(
 			continue
 		raw_months = person_months.get(name) or {}
 		by_month = {month: flt(raw_months.get(month)) for month in months_in_view}
+		raw_targets = (targets.get(name) or {}).get("by_month") or {}
+		target_by_month = {month: flt(raw_targets.get(month)) for month in months_in_view}
 		merged.append(
 			{
 				"sales_person": name,
@@ -575,6 +577,7 @@ def _merge_people(
 				"achievement": _achievement(actual, target),
 				"document_count": cint(actuals["document_count"]),
 				"by_month": by_month,
+				"target_by_month": target_by_month,
 			}
 		)
 	merged.sort(key=lambda row: (-row["actual"], row["sales_person"]))
