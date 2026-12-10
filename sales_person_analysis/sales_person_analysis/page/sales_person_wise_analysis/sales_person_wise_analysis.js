@@ -980,7 +980,7 @@ class SalesPersonWiseAnalysis {
 				</div>
 				<div class="spa-kpi ${period_band}">
 					<div class="spa-kpi-label">${__("Achievement %")}</div>
-					<div class="spa-kpi-value">${band_pill(dash.period_achievement)}</div>
+					<div class="spa-kpi-value">${format_percent(dash.period_achievement)}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(period_band, period_width)}</div>
 				</div>
 				<div class="spa-kpi">
@@ -1028,6 +1028,7 @@ class SalesPersonWiseAnalysis {
 						<span class="spa-month-bar ${band_class(row.achievement)}" style="height: ${height}%"></span>
 					</div>
 					<div class="spa-month-bar-label">${frappe.utils.escape_html(row.label || String(row.month))}</div>
+					<div class="spa-month-bar-amount">${format_currency(flt(row.actual), currency)}</div>
 					${band_pill(row.achievement)}
 				</div>`;
 			})
@@ -1062,7 +1063,7 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${__("Leaderboard")}</div>
 			<div class="spa-table-wrap">
-				<table class="spa-table table spa-click-rows">
+				<table class="spa-table table spa-click-rows spa-dash-table">
 					<thead>
 						<tr>
 							<th class="spa-col-num">#</th>
@@ -1116,7 +1117,7 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${__("Achievement heatmap")}</div>
 			<div class="spa-table-wrap">
-				<table class="spa-table table spa-mom-table spa-click-rows">
+				<table class="spa-table table spa-mom-table spa-click-rows spa-dash-table">
 					<thead>
 						<tr>
 							<th class="spa-mom-sticky">${__("Sales Person")}</th>
@@ -1141,12 +1142,16 @@ class SalesPersonWiseAnalysis {
 			return `<ul class="spa-focus-list">${rows
 				.map((row) => {
 					const name = frappe.utils.escape_html(row.customer_name || row.customer || "");
-					const extra = row.suggest
-						? ` → ${frappe.utils.escape_html((row.suggest || []).join(", "))}`
-						: row.amount != null
-							? ` · ${format_currency(flt(row.amount), currency)}`
-							: "";
-					return `<li>${name}${extra}</li>`;
+					let extra = "";
+					if (row.suggest && row.suggest.length) {
+						extra = frappe.utils.escape_html(row.suggest.join(", "));
+					} else if (row.amount != null) {
+						extra = format_currency(flt(row.amount), currency);
+					}
+					return `<li>
+						<div class="spa-focus-name">${name}</div>
+						${extra ? `<div class="spa-muted">${extra}</div>` : ""}
+					</li>`;
 				})
 				.join("")}</ul>`;
 		};
@@ -1185,19 +1190,19 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${__("Focus")}</div>
 			<div class="spa-focus-grid">
-				<div class="spa-focus-card">
+				<div class="spa-focus-card spa-focus-keep">
 					<div class="spa-dash-heading">${__("Keep happy")}</div>
 					${list(focus.protect, __("No top customers this period."))}
 				</div>
-				<div class="spa-focus-card">
+				<div class="spa-focus-card spa-focus-win">
 					<div class="spa-dash-heading">${__("Win back")}</div>
 					${list(focus.win_back, __("No lapsed customers."))}
 				</div>
-				<div class="spa-focus-card">
+				<div class="spa-focus-card spa-focus-drop">
 					<div class="spa-dash-heading">${__("Buying less")}</div>
 					${list(focus.dropping, __("No customers buying less than last month."))}
 				</div>
-				<div class="spa-focus-card">
+				<div class="spa-focus-card spa-focus-cross">
 					<div class="spa-dash-heading">${__("Sell more groups")}</div>
 					${list(focus.cross_sell, __("No cross-sell suggestions."))}
 				</div>
@@ -1214,25 +1219,32 @@ class SalesPersonWiseAnalysis {
 			</div>`;
 		}
 		const max = Math.max(0, ...list.map((row) => flt(row.amount)));
-		const body = list
+		const cards = list
 			.map((row) => {
 				const width = max ? Math.max(4, (flt(row.amount) / max) * 100) : 0;
 				const tops = (row.top_customers || [])
-					.map((c) => frappe.utils.escape_html(c.customer_name || c.customer))
-					.join(", ");
-				return `<div class="spa-mix-row">
+					.map((c) => {
+						const name = frappe.utils.escape_html(c.customer_name || c.customer || "");
+						const amt =
+							c.amount != null
+								? `<span class="spa-muted">${format_currency(flt(c.amount), currency)}</span>`
+								: "";
+						return `<div class="spa-mini-cust"><span class="spa-focus-name">${name}</span> ${amt}</div>`;
+					})
+					.join("");
+				return `<div class="spa-mini">
 					<div class="spa-mix-name">${frappe.utils.escape_html(row.name)}</div>
-					<div class="spa-rank-bar-wrap"><span class="spa-rank-bar" style="width: ${width}%"></span></div>
 					<div class="spa-mix-meta">${format_currency(flt(row.amount), currency)} · ${format_percent(
 						row.share
 					)}</div>
-					${tops ? `<div class="spa-muted">${tops}</div>` : ""}
+					<div class="spa-rank-bar-wrap spa-mini-bar"><span class="spa-rank-bar" style="width: ${width}%"></span></div>
+					${tops}
 				</div>`;
 			})
 			.join("");
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${title}</div>
-			${body}
+			<div class="spa-mini-grid">${cards}</div>
 		</div>`;
 	}
 
@@ -1262,7 +1274,7 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${title}</div>
 			<div class="spa-table-wrap">
-				<table class="spa-table table spa-mom-table">
+				<table class="spa-table table spa-mom-table spa-dash-table">
 					<thead>
 						<tr>
 							<th class="spa-mom-sticky">${__("Sales Person")}</th>
@@ -1304,7 +1316,7 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${__("Top customers")}</div>
 			<div class="spa-table-wrap">
-				<table class="spa-table table">
+				<table class="spa-table table spa-dash-table">
 					<thead>
 						<tr>
 							<th class="spa-col-num">#</th>
@@ -1341,7 +1353,7 @@ class SalesPersonWiseAnalysis {
 		return `<div class="spa-dash-block">
 			<div class="spa-dash-heading">${__("Customer, brand, item group")}</div>
 			<div class="spa-table-wrap">
-				<table class="spa-table table">
+				<table class="spa-table table spa-dash-table">
 					<thead>
 						<tr>
 							<th>${__("Customer")}</th>
@@ -1362,7 +1374,7 @@ class SalesPersonWiseAnalysis {
 		const currency = this.dashboard.currency || this.summary.currency || this.options.currency || "";
 		const selected = this.dashboard.sales_person || this.summary.sales_person;
 		const title = selected
-			? `${selected} ${__("tracker")}`
+			? `${selected} – ${__("My Sales Tracker")}`
 			: this.state.sales_persons.length
 				? __("Selected Sales Persons")
 				: __("Team dashboard");
@@ -1381,12 +1393,9 @@ class SalesPersonWiseAnalysis {
 			</div>
 			${this.dashboard_month_chips()}
 			<div class="spa-dash-note">
-				<span class="spa-swatch spa-band-green"></span><span class="spa-legend-green">${__("Green")}</span>
-				${__("is 100% or more of target")},
-				<span class="spa-swatch spa-band-amber"></span><span class="spa-legend-amber">${__("Amber")}</span>
-				${__("is 70–99%")},
-				<span class="spa-swatch spa-band-red"></span><span class="spa-legend-red">${__("Red")}</span>
-				${__("is below 70%")}.
+				<span class="spa-pill spa-band-green">${__("Green")} ≥ 100%</span>
+				<span class="spa-pill spa-band-amber">${__("Amber")} 70–99%</span>
+				<span class="spa-pill spa-band-red">${__("Red")} &lt; 70%</span>
 			</div>
 			${this.kpi_cards(currency)}
 			${this.status_banner(currency)}
