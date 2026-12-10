@@ -41,6 +41,7 @@ class SalesPersonWiseAnalysis {
 		};
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
+		this._syncing_header = false;
 
 		this.options = {
 			sales_persons: [],
@@ -104,6 +105,154 @@ class SalesPersonWiseAnalysis {
 	make_actions() {
 		this.page.set_secondary_action(__("Clear All Filters"), () => this.clear_filters());
 		this.page.set_primary_action(__("Refresh"), () => this.refresh(), "refresh");
+		this.make_head_filters();
+	}
+
+	make_head_filters() {
+		this.$head_filters = $(`
+			<div class="spa-head-filters">
+				<select class="form-control input-sm spa-head-sales-person" aria-label="${__(
+					"Sales Person"
+				)}"></select>
+				<select class="form-control input-sm spa-head-year" aria-label="${__("Year")}"></select>
+				<select class="form-control input-sm spa-head-period" aria-label="${__("Period")}"></select>
+			</div>
+		`);
+		const $secondary = this.page.btn_secondary;
+		if ($secondary && $secondary.length) {
+			this.$head_filters.insertBefore($secondary);
+		} else {
+			this.page.page_actions.prepend(this.$head_filters);
+		}
+		this.$head_filters.on("change", ".spa-head-sales-person", (e) => {
+			if (this._syncing_header) return;
+			if (this.restriction && this.restriction.read_only) return;
+			const name = String($(e.currentTarget).val() || "");
+			this.state.sales_persons = name ? [name] : [];
+			this.state.page = 1;
+			this.render_sales_persons();
+			this.schedule_refresh();
+		});
+		this.$head_filters.on("change", ".spa-head-year", (e) => {
+			if (this._syncing_header) return;
+			this.state.year = String($(e.currentTarget).val() || this.state.year);
+			this.state.page = 1;
+			this.refresh_period_options()
+				.catch(() => {
+					this.options.period.week_labels = {};
+				})
+				.finally(() => {
+					this.render_date_controls();
+					this.render_months();
+					this.render_weeks();
+					this.render_head_filters();
+					this.schedule_refresh();
+				});
+		});
+		this.$head_filters.on("change", ".spa-head-period", (e) => {
+			if (this._syncing_header) return;
+			this.state.dashboard_month = cint($(e.currentTarget).val());
+			this.state.half = "All";
+			this.state.quarter = "All";
+			this.state.page = 1;
+			this.apply_months_from_dashboard();
+			this.render_date_controls();
+			this.render_months();
+			this.render_weeks();
+			this.schedule_refresh();
+		});
+		this.render_head_filters();
+	}
+
+	period_month_labels() {
+		return (
+			this.options.period.months || [
+				"Jan",
+				"Feb",
+				"Mar",
+				"Apr",
+				"May",
+				"Jun",
+				"Jul",
+				"Aug",
+				"Sep",
+				"Oct",
+				"Nov",
+				"Dec",
+			]
+		);
+	}
+
+	apply_months_from_dashboard() {
+		const labels = this.period_month_labels();
+		const month = cint(this.state.dashboard_month);
+		if (!month) {
+			this.state.months = [];
+			return;
+		}
+		const name = labels[month - 1];
+		this.state.months = name ? [name] : [];
+	}
+
+	sync_dashboard_from_months() {
+		const labels = this.period_month_labels();
+		if (this.state.months.length === 1) {
+			const idx = labels.indexOf(this.state.months[0]);
+			this.state.dashboard_month = idx >= 0 ? idx + 1 : 0;
+			return;
+		}
+		this.state.dashboard_month = 0;
+	}
+
+	render_head_filters() {
+		if (!this.$head_filters) return;
+		this._syncing_header = true;
+		const people = this.options.sales_persons || [];
+		const read_only = !!(this.restriction && this.restriction.read_only);
+		const $person = this.$head_filters.find(".spa-head-sales-person");
+		let person_html = `<option value="">${__("All Sales Persons")}</option>`;
+		person_html += people
+			.map(
+				(name) =>
+					`<option value="${frappe.utils.escape_html(name)}">${frappe.utils.escape_html(name)}</option>`
+			)
+			.join("");
+		$person.html(person_html);
+		$person.prop("disabled", read_only);
+		if (read_only) {
+			$person.val(people[0] || "");
+		} else if (this.state.sales_persons.length === 1) {
+			$person.val(this.state.sales_persons[0]);
+		} else {
+			$person.val("");
+		}
+
+		const $year = this.$head_filters.find(".spa-head-year");
+		$year.html(
+			(this.options.years || [])
+				.map((year) => `<option value="${frappe.utils.escape_html(String(year))}">${frappe.utils.escape_html(
+					String(year)
+				)}</option>`)
+				.join("")
+		);
+		$year.val(this.state.year);
+
+		const labels = this.period_month_labels();
+		const $period = this.$head_filters.find(".spa-head-period");
+		let period_html = `<option value="0">${__("Full year")}</option>`;
+		period_html += labels
+			.map((label, idx) => `<option value="${idx + 1}">${__(label)}</option>`)
+			.join("");
+		$period.html(period_html);
+		let period_val = cint(this.state.dashboard_month);
+		if (this.state.months.length === 1) {
+			const idx = labels.indexOf(this.state.months[0]);
+			if (idx >= 0) period_val = idx + 1;
+		} else if (this.state.months.length > 1) {
+			period_val = 0;
+		}
+		$period.val(String(period_val));
+		this._syncing_header = false;
 	}
 
 	render_shell() {
@@ -227,6 +376,7 @@ class SalesPersonWiseAnalysis {
 					})
 					.finally(() => {
 						this.render_weeks();
+						this.render_head_filters();
 						this.schedule_refresh();
 					});
 				return;
@@ -234,6 +384,7 @@ class SalesPersonWiseAnalysis {
 				this.state.half = $el.val();
 				this.state.quarter = "All";
 				this.state.months = [];
+				this.sync_dashboard_from_months();
 				this.refresh_period_options().then(() => {
 					this.state.page = 1;
 					this.render_filters();
@@ -243,6 +394,7 @@ class SalesPersonWiseAnalysis {
 			} else {
 				this.state.quarter = $el.val();
 				this.state.months = [];
+				this.sync_dashboard_from_months();
 				this.refresh_period_options().then(() => {
 					this.state.page = 1;
 					this.render_filters();
@@ -259,6 +411,7 @@ class SalesPersonWiseAnalysis {
 			} else {
 				this.toggle_list(this.state.months, month);
 			}
+			this.sync_dashboard_from_months();
 			this.state.page = 1;
 			this.render_months();
 			this.render_weeks();
@@ -349,6 +502,13 @@ class SalesPersonWiseAnalysis {
 			const month = cint($(e.currentTarget).data("dashboard-month"));
 			if (month === this.state.dashboard_month) return;
 			this.state.dashboard_month = month;
+			this.state.half = "All";
+			this.state.quarter = "All";
+			this.state.page = 1;
+			this.apply_months_from_dashboard();
+			this.render_date_controls();
+			this.render_months();
+			this.render_weeks();
 			this.schedule_refresh();
 		});
 	}
@@ -396,6 +556,10 @@ class SalesPersonWiseAnalysis {
 				this.options.item_groups.includes(n)
 			);
 			await this.refresh_period_options();
+			if (!this.state.months.length && cint(this.state.dashboard_month)) {
+				const name = this.period_month_labels()[cint(this.state.dashboard_month) - 1];
+				if (name) this.state.months = [name];
+			}
 			this.render_filters();
 			return true;
 		} catch (err) {
@@ -583,6 +747,7 @@ class SalesPersonWiseAnalysis {
 		}
 
 		this.$root.find(".spa-sales-person-row").html(html);
+		this.render_head_filters();
 	}
 
 	render_date_controls() {
@@ -622,6 +787,7 @@ class SalesPersonWiseAnalysis {
 				</div>
 			</div>
 		`);
+		this.render_head_filters();
 	}
 
 	render_months() {
@@ -639,6 +805,7 @@ class SalesPersonWiseAnalysis {
 			})
 			.join("");
 		this.$root.find(".spa-month-row").html(html);
+		this.render_head_filters();
 	}
 
 	render_weeks() {
