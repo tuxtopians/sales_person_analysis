@@ -1387,7 +1387,6 @@ class SalesPersonWiseAnalysis {
 				${__("is 70–99%")},
 				<span class="spa-swatch spa-band-red"></span><span class="spa-legend-red">${__("Red")}</span>
 				${__("is below 70%")}.
-				${__("Category is Item Group. Brand is Item Brand.")}
 			</div>
 			${this.kpi_cards(currency)}
 			${this.status_banner(currency)}
