@@ -422,8 +422,15 @@
 .spa-page .spa-target-bar {
 	display: block;
 	height: 100%;
-	background: var(--primary, #2490ef);
 	border-radius: 999px;
+}
+
+.spa-page .spa-rank-bar {
+	background: var(--primary, #2490ef);
+}
+
+.spa-page .spa-target-bar {
+	background: #d0d0d0;
 }
 
 .spa-page .spa-rank-amount,
@@ -494,6 +501,46 @@
 	margin-bottom: 1rem;
 }
 
+.spa-page .spa-swatch {
+	display: inline-block;
+	width: 0.7rem;
+	height: 0.7rem;
+	border-radius: 2px;
+	vertical-align: -0.1rem;
+	margin: 0 0.25rem 0 0.15rem;
+}
+
+.spa-page .spa-swatch.spa-band-green {
+	background: #1f8a5b;
+}
+
+.spa-page .spa-swatch.spa-band-amber {
+	background: #c98a12;
+}
+
+.spa-page .spa-swatch.spa-band-red {
+	background: #c4413a;
+}
+
+.spa-page .spa-legend-green {
+	color: #1f8a5b;
+	font-weight: 700;
+}
+
+.spa-page .spa-legend-amber {
+	color: #9a6a0a;
+	font-weight: 700;
+}
+
+.spa-page .spa-legend-red {
+	color: #c4413a;
+	font-weight: 700;
+}
+
+.spa-page .spa-kpi-bar {
+	margin-top: 0.55rem;
+}
+
 .spa-page .spa-kpi-grid-six {
 	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
@@ -513,22 +560,28 @@
 	background: var(--subtle-fg, #f3f3f3);
 }
 
-.spa-page .spa-band-green,
-.spa-page .spa-pill.spa-band-green {
-	background: #e6f4ea;
-	color: var(--green-600, #1e8e3e);
+.spa-page .spa-pill.spa-band-green,
+.spa-page .spa-kpi.spa-band-green,
+.spa-page .spa-status-banner.spa-band-green,
+.spa-page .spa-heat-cell.spa-band-green {
+	background: #e3f4ec;
+	color: #1f8a5b;
 }
 
-.spa-page .spa-band-amber,
-.spa-page .spa-pill.spa-band-amber {
-	background: #fff3e0;
-	color: #b06000;
+.spa-page .spa-pill.spa-band-amber,
+.spa-page .spa-kpi.spa-band-amber,
+.spa-page .spa-status-banner.spa-band-amber,
+.spa-page .spa-heat-cell.spa-band-amber {
+	background: #fbf1dc;
+	color: #9a6a0a;
 }
 
-.spa-page .spa-band-red,
-.spa-page .spa-pill.spa-band-red {
-	background: #fdecea;
-	color: var(--red-500, #e24c4c);
+.spa-page .spa-pill.spa-band-red,
+.spa-page .spa-kpi.spa-band-red,
+.spa-page .spa-status-banner.spa-band-red,
+.spa-page .spa-heat-cell.spa-band-red {
+	background: #f9e4e2;
+	color: #c4413a;
 }
 
 .spa-page .spa-status-banner {
@@ -575,19 +628,22 @@
 .spa-page .spa-month-bar {
 	display: block;
 	width: 100%;
-	background: var(--primary, #2490ef);
+	background: #d0d0d0;
 }
 
-.spa-page .spa-month-bar.spa-band-green {
-	background: var(--green-600, #1e8e3e);
+.spa-page .spa-month-bar.spa-band-green,
+.spa-page .spa-target-bar.spa-band-green {
+	background: #1f8a5b;
 }
 
-.spa-page .spa-month-bar.spa-band-amber {
-	background: #e39b00;
+.spa-page .spa-month-bar.spa-band-amber,
+.spa-page .spa-target-bar.spa-band-amber {
+	background: #c98a12;
 }
 
-.spa-page .spa-month-bar.spa-band-red {
-	background: var(--red-500, #e24c4c);
+.spa-page .spa-month-bar.spa-band-red,
+.spa-page .spa-target-bar.spa-band-red {
+	background: #c4413a;
 }
 
 .spa-page .spa-month-bar-label {
