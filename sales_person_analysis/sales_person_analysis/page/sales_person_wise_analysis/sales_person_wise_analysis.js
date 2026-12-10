@@ -36,7 +36,7 @@ class SalesPersonWiseAnalysis {
 			expand_weeks: false,
 			expand_item_groups: false,
 			item_group_search: "",
-			tab: "analysis",
+			tab: "dashboard",
 		};
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
@@ -92,19 +92,19 @@ class SalesPersonWiseAnalysis {
 	render_shell() {
 		this.$root.html(`
 			<div class="spa-tabs" role="tablist">
-				<button type="button" class="spa-tab is-active" data-tab="analysis" role="tab" aria-selected="true">
-					${__("Analysis")}
-				</button>
-				<button type="button" class="spa-tab" data-tab="dashboard" role="tab" aria-selected="false">
+				<button type="button" class="spa-tab is-active" data-tab="dashboard" role="tab" aria-selected="true">
 					${__("Dashboard")}
+				</button>
+				<button type="button" class="spa-tab" data-tab="analysis" role="tab" aria-selected="false">
+					${__("Analysis")}
 				</button>
 				<button type="button" class="spa-tab" data-tab="month_on_month" role="tab" aria-selected="false">
 					${__("Month on Month")}
 				</button>
 			</div>
-			<div class="spa-summary-section spa-tab-panel spa-hidden" data-tab-panel="dashboard"></div>
+			<div class="spa-summary-section spa-tab-panel" data-tab-panel="dashboard"></div>
 			<div class="spa-mom-section spa-tab-panel spa-hidden" data-tab-panel="month_on_month"></div>
-			<div class="spa-tab-panel" data-tab-panel="analysis">
+			<div class="spa-tab-panel spa-hidden" data-tab-panel="analysis">
 				<div class="spa-filter-panel">
 					<div class="spa-filter-row spa-doctype-row"></div>
 					<div class="spa-filter-row spa-sales-person-row"></div>
@@ -469,8 +469,8 @@ class SalesPersonWiseAnalysis {
 	}
 
 	render_tabs() {
-		const allowed = ["analysis", "dashboard", "month_on_month"];
-		const tab = allowed.includes(this.state.tab) ? this.state.tab : "analysis";
+		const allowed = ["dashboard", "analysis", "month_on_month"];
+		const tab = allowed.includes(this.state.tab) ? this.state.tab : "dashboard";
 		this.state.tab = tab;
 		this.$root.find(".spa-tabs [data-tab]").each((_, el) => {
 			const $el = $(el);

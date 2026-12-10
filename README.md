@@ -51,7 +51,7 @@ Sales Order has no credit note. A return does not change the submitted order tot
 
 ## Team and person summary
 
-The page has three tabs. **Analysis** is the customer / invoice / item table. **Dashboard** is the team and person tracker. **Month on Month** is people as rows and calendar months as columns, with a Total column. Filters live only on the Analysis tab. Dashboard and Month on Month do not show the chip bar. January compares with December of the previous year.
+The page has three tabs, in order: **Dashboard**, **Analysis**, and **Month on Month**. Dashboard opens first and is the team and person tracker. **Analysis** is the customer / invoice / item table. **Month on Month** is people as rows and calendar months as columns, with a Total column. Filters live only on the Analysis tab. Dashboard and Month on Month do not show the chip bar. January compares with December of the previous year.
 
 All Sales Persons is the team view: KPIs (sales incl. VAT, target, achievement, document count) and a ranking bar per sales person. Click a ranking row to open that person’s tracker. One selected sales person shows that person’s KPIs, target bar, and a monthly actual series.
 
