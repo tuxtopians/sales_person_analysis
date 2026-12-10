@@ -106,6 +106,7 @@ def get_sales_person_summary(filters=None):
 
 	team = _period_actuals(**query)
 	people_rows = _actuals_by_person(**query)
+	person_month_rows = _actuals_by_person_month(**query)
 	month_rows = _actuals_by_month(**query)
 
 	if sales_persons:
@@ -115,7 +116,14 @@ def get_sales_person_summary(filters=None):
 		targets = _targets_by_person([], year, months_in_view, item_groups)
 		people_names = sorted(set(people_rows) | set(targets))
 
-	people = _merge_people(people_names, people_rows, targets, keep_zeros=bool(requested))
+	people = _merge_people(
+		people_names,
+		people_rows,
+		targets,
+		person_month_rows,
+		months_in_view,
+		keep_zeros=bool(requested),
+	)
 	ranked_names = [row["sales_person"] for row in people]
 	month_targets = _month_targets(ranked_names, year, months_in_view, item_groups)
 	prior_actuals = _prior_month_actuals(
@@ -282,6 +290,54 @@ def _actuals_by_person(
 		if sales_persons and name not in sales_persons:
 			continue
 		out[name] = {"actual": flt(row.actual), "document_count": cint(row.document_count)}
+	return out
+
+
+def _actuals_by_person_month(
+	*,
+	doctype,
+	meta,
+	item_groups,
+	company,
+	year,
+	month_nums,
+	weeks,
+	sales_persons,
+	status,
+	delivery_status,
+):
+	"""Person actuals split by calendar month (same amount SQL as `_actuals_by_person`)."""
+	conditions, values = _base_conditions(
+		doctype, company, meta, year, month_nums, weeks, sales_persons, status, delivery_status
+	)
+	from_sql, amount_sql, conditions, values = _from_and_amount(
+		doctype, meta, item_groups, conditions, values
+	)
+	date_field = meta["date_field"]
+	where_sql = " AND ".join(conditions)
+	rows = frappe.db.sql(
+		f"""
+		SELECT st.sales_person AS sales_person,
+			MONTH(doc.`{date_field}`) AS month_num,
+			COALESCE(SUM({amount_sql}), 0) AS actual
+		{from_sql}
+		INNER JOIN `tabSales Team` st
+			ON st.parent = doc.name AND st.parenttype = %(parenttype)s
+		WHERE {where_sql}
+		GROUP BY st.sales_person, MONTH(doc.`{date_field}`)
+		""",
+		values,
+		as_dict=True,
+	)
+	out = {}
+	for row in rows:
+		name = row.sales_person
+		month = cint(row.month_num)
+		if not name or not month:
+			continue
+		if sales_persons and name not in sales_persons:
+			continue
+		out.setdefault(name, {})[month] = flt(row.actual)
 	return out
 
 
@@ -492,7 +548,16 @@ def _month_targets(people_names: list[str] | None, year: int, months: list[int],
 	return totals
 
 
-def _merge_people(people_names, people_rows, targets, keep_zeros=False):
+def _merge_people(
+	people_names,
+	people_rows,
+	targets,
+	person_months=None,
+	months_in_view=None,
+	keep_zeros=False,
+):
+	months_in_view = list(months_in_view or [])
+	person_months = person_months or {}
 	merged = []
 	for name in people_names:
 		actuals = people_rows.get(name) or {"actual": 0.0, "document_count": 0}
@@ -500,6 +565,8 @@ def _merge_people(people_names, people_rows, targets, keep_zeros=False):
 		actual = flt(actuals["actual"])
 		if not keep_zeros and actual == 0 and target == 0:
 			continue
+		raw_months = person_months.get(name) or {}
+		by_month = {month: flt(raw_months.get(month)) for month in months_in_view}
 		merged.append(
 			{
 				"sales_person": name,
@@ -507,6 +574,7 @@ def _merge_people(people_names, people_rows, targets, keep_zeros=False):
 				"target": target,
 				"achievement": _achievement(actual, target),
 				"document_count": cint(actuals["document_count"]),
+				"by_month": by_month,
 			}
 		)
 	merged.sort(key=lambda row: (-row["actual"], row["sales_person"]))

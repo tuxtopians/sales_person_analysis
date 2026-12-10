@@ -450,6 +450,29 @@
 	font-weight: 400;
 }
 
+.spa-page .spa-mom-table th,
+.spa-page .spa-mom-table td {
+	white-space: nowrap;
+}
+
+.spa-page .spa-mom-table .spa-mom-sticky {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	background: var(--fg-color);
+	text-align: left;
+	min-width: 9rem;
+	box-shadow: 1px 0 0 var(--border-color);
+}
+
+.spa-page .spa-mom-table thead .spa-mom-sticky {
+	z-index: 2;
+}
+
+.spa-page .spa-mom-table tfoot td {
+	font-weight: 600;
+}
+
 .spa-page .spa-change-up {
 	color: var(--green-600, #1e8e3e);
 }

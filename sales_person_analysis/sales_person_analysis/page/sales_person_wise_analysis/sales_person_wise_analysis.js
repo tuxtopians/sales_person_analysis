@@ -968,47 +968,110 @@ class SalesPersonWiseAnalysis {
 	render_month_on_month() {
 		const currency = this.summary.currency || this.options.currency || "";
 		const months = this.summary.months || [];
+		const people = this.summary.people || [];
 		const title = this.summary.sales_person
 			? this.summary.sales_person
 			: __("Month on Month");
-		const headers = [
-			__("Month"),
-			__("Sales incl. VAT"),
-			__("Target"),
-			__("Achievement"),
-			__("Previous Month"),
-			__("Change"),
-			__("Change %"),
-		];
-		const header_html = headers
-			.map((label, idx) => {
-				const amount_class = idx === 0 ? "" : ' class="spa-col-amount"';
-				return `<th${amount_class}>${label}</th>`;
-			})
+		const first_label = people.length ? __("Sales Person") : "";
+		const month_headers = months
+			.map(
+				(row) =>
+					`<th class="spa-col-amount">${frappe.utils.escape_html(
+						row.label || String(row.month)
+					)}</th>`
+			)
 			.join("");
-		const body = months.length
-			? months
-					.map((row) => {
+		const header_html = `
+			<th class="spa-mom-sticky">${first_label}</th>
+			${month_headers}
+			<th class="spa-col-amount">${__("Total")}</th>
+		`;
+		const col_count = months.length + 2;
+		let body = "";
+		let foot = "";
+
+		if (!months.length) {
+			body = `<tr><td class="spa-empty" colspan="${col_count}">${__(
+				"No sales found for the selected filters."
+			)}</td></tr>`;
+		} else if (people.length) {
+			body = people
+				.map((person) => {
+					const by_month = person.by_month || {};
+					const cells = months
+						.map((row) => {
+							const value = by_month[row.month] ?? by_month[String(row.month)] ?? 0;
+							return `<td class="spa-col-amount">${format_currency(flt(value), currency)}</td>`;
+						})
+						.join("");
+					return `<tr>
+						<td class="spa-mom-sticky">${frappe.utils.escape_html(person.sales_person)}</td>
+						${cells}
+						<td class="spa-col-amount">${format_currency(flt(person.actual), currency)}</td>
+					</tr>`;
+				})
+				.join("");
+			const total_cells = months
+				.map(
+					(row) =>
+						`<td class="spa-col-amount">${format_currency(flt(row.actual), currency)}</td>`
+				)
+				.join("");
+			foot = `<tfoot><tr>
+				<td class="spa-mom-sticky">${__("Total")}</td>
+				${total_cells}
+				<td class="spa-col-amount">${format_currency(flt(this.summary.actual), currency)}</td>
+			</tr></tfoot>`;
+		} else {
+			const change_total = months.reduce((sum, row) => sum + flt(row.change), 0);
+			const previous_total = months.reduce((sum, row) => sum + flt(row.previous_actual), 0);
+			const change_percent_total =
+				previous_total === 0 ? null : (change_total * 100.0) / previous_total;
+			const metric_rows = [
+				{
+					label: __("Sales"),
+					cell: (row) => format_currency(flt(row.actual), currency),
+					total: format_currency(flt(this.summary.actual), currency),
+				},
+				{
+					label: __("Target"),
+					cell: (row) => format_currency(flt(row.target), currency),
+					total: format_currency(flt(this.summary.target), currency),
+				},
+				{
+					label: __("Achievement"),
+					cell: (row) => format_percent(row.achievement),
+					total: format_percent(this.summary.achievement),
+				},
+				{
+					label: __("Change"),
+					cell: (row) => {
 						const change = flt(row.change);
 						const change_class =
 							change > 0 ? "spa-change-up" : change < 0 ? "spa-change-down" : "";
-						const prev_label = `${row.previous_label || ""} ${row.previous_year || ""}`.trim();
-						return `<tr>
-							<td>${frappe.utils.escape_html(row.label || String(row.month))}</td>
-							<td class="spa-col-amount">${format_currency(flt(row.actual), currency)}</td>
-							<td class="spa-col-amount">${format_currency(flt(row.target), currency)}</td>
-							<td class="spa-col-amount">${format_percent(row.achievement)}</td>
-							<td class="spa-col-amount">${format_currency(flt(row.previous_actual), currency)}
-								<div class="spa-mom-prev">${frappe.utils.escape_html(prev_label)}</div>
-							</td>
-							<td class="spa-col-amount ${change_class}">${format_currency(change, currency)}</td>
-							<td class="spa-col-amount ${change_class}">${format_percent(row.change_percent)}</td>
-						</tr>`;
-					})
-					.join("")
-			: `<tr><td class="spa-empty" colspan="${headers.length}">${__(
-					"No sales found for the selected filters."
-				)}</td></tr>`;
+						return `<span class="${change_class}">${format_currency(change, currency)}</span>`;
+					},
+					total: format_currency(change_total, currency),
+				},
+				{
+					label: __("Change %"),
+					cell: (row) => format_percent(row.change_percent),
+					total: format_percent(change_percent_total),
+				},
+			];
+			body = metric_rows
+				.map((metric) => {
+					const cells = months
+						.map((row) => `<td class="spa-col-amount">${metric.cell(row)}</td>`)
+						.join("");
+					return `<tr>
+						<td class="spa-mom-sticky">${metric.label}</td>
+						${cells}
+						<td class="spa-col-amount">${metric.total}</td>
+					</tr>`;
+				})
+				.join("");
+		}
 
 		this.$root.find(".spa-mom-section").html(`
 			<div class="spa-summary-header">
@@ -1017,11 +1080,12 @@ class SalesPersonWiseAnalysis {
 				</div>
 			</div>
 			<div class="spa-table-wrap">
-				<table class="spa-table table">
+				<table class="spa-table table spa-mom-table">
 					<thead>
 						<tr>${header_html}</tr>
 					</thead>
 					<tbody>${body}</tbody>
+					${foot}
 				</table>
 			</div>
 		`);

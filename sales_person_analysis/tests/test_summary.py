@@ -223,6 +223,42 @@ class TestSalesPersonSummary(IntegrationTestCase):
 			places=2,
 		)
 
+	def test_person_by_month_splits_january_and_february(self):
+		item, customer = self._require_setup()
+		person = tu.ensure_sales_person("_SPA Summary Pivot")
+		this_year = getdate().year
+		january = f"{this_year}-01-15"
+		february = f"{this_year}-02-15"
+		_ensure_fiscal_year(january)
+		_ensure_fiscal_year(february)
+		jan_si = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=january,
+			qty=1,
+			rate=80,
+			sales_persons=[person],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", jan_si.name))
+		feb_si = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=february,
+			qty=1,
+			rate=120,
+			sales_persons=[person],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", feb_si.name))
+		summary = get_sales_person_summary(
+			self._filters(year=this_year, sales_persons=[person], months=["Jan", "Feb"])
+		)
+		self.assertTrue(summary["people"])
+		by_month = summary["people"][0]["by_month"]
+		self.assertAlmostEqual(flt(by_month[1]), flt(jan_si.base_grand_total), places=2)
+		self.assertAlmostEqual(flt(by_month[2]), flt(feb_si.base_grand_total), places=2)
+
 	def test_guest_cannot_call_without_permission(self):
 		frappe.set_user("Guest")
 		try:
