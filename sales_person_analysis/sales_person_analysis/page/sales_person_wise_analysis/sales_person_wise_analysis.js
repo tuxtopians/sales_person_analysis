@@ -520,28 +520,6 @@ class SalesPersonWiseAnalysis {
 			this.render_sales_persons();
 			this.schedule_refresh();
 		});
-
-		this.$root.on("click", "[data-summary-all]", () => {
-			if (this.restriction && this.restriction.read_only) return;
-			this.state.sales_persons = [];
-			this.state.page = 1;
-			this.render_sales_persons();
-			this.schedule_refresh();
-		});
-
-		this.$root.on("click", "[data-dashboard-month]", (e) => {
-			const month = cint($(e.currentTarget).data("dashboard-month"));
-			if (month === this.state.dashboard_month) return;
-			this.state.dashboard_month = month;
-			this.state.half = "All";
-			this.state.quarter = "All";
-			this.state.page = 1;
-			this.apply_months_from_dashboard();
-			this.render_date_controls();
-			this.render_months();
-			this.render_weeks();
-			this.schedule_refresh();
-		});
 	}
 
 	toggle_list(list, value) {
@@ -1121,37 +1099,6 @@ class SalesPersonWiseAnalysis {
 		return this.map_month_value(person.target_by_month, this.state.dashboard_month);
 	}
 
-	dashboard_month_chips() {
-		const months = this.options.period.months || [
-			"Jan",
-			"Feb",
-			"Mar",
-			"Apr",
-			"May",
-			"Jun",
-			"Jul",
-			"Aug",
-			"Sep",
-			"Oct",
-			"Nov",
-			"Dec",
-		];
-		const current = cint(this.state.dashboard_month);
-		let html = `<button type="button" class="spa-chip ${
-			current === 0 ? "is-selected" : ""
-		}" data-dashboard-month="0" aria-pressed="${current === 0}">${__("Full year")}</button>`;
-		html += months
-			.map((label, idx) => {
-				const month = idx + 1;
-				const selected = current === month;
-				return `<button type="button" class="spa-chip ${
-					selected ? "is-selected" : ""
-				}" data-dashboard-month="${month}" aria-pressed="${selected}">${__(label)}</button>`;
-			})
-			.join("");
-		return `<div class="spa-dash-months">${html}</div>`;
-	}
-
 	kpi_cards(currency) {
 		const dash = this.dashboard || {};
 		const actual = format_currency(flt(dash.period_actual), currency);
@@ -1571,31 +1518,7 @@ class SalesPersonWiseAnalysis {
 
 	render_summary() {
 		const currency = this.dashboard.currency || this.summary.currency || this.options.currency || "";
-		const selected = this.dashboard.sales_person || this.summary.sales_person;
-		const title = selected
-			? `${selected} – ${__("My Sales Tracker")}`
-			: this.state.sales_persons.length
-				? __("Selected Sales Persons")
-				: __("Team dashboard");
-		const show_all =
-			selected && !(this.restriction && this.restriction.read_only)
-				? `<button type="button" class="btn btn-default btn-sm" data-summary-all>${__(
-						"All Sales Persons"
-					)}</button>`
-				: "";
 		this.$root.find(".spa-summary-section").html(`
-			<div class="spa-summary-header">
-				<div class="spa-table-title">
-					<span class="spa-summary-title">${frappe.utils.escape_html(title)}</span>
-				</div>
-				${show_all}
-			</div>
-			${this.dashboard_month_chips()}
-			<div class="spa-dash-note">
-				<span class="spa-pill spa-band-green">${__("Green")} ≥ 100%</span>
-				<span class="spa-pill spa-band-amber">${__("Amber")} 70–99%</span>
-				<span class="spa-pill spa-band-red">${__("Red")} &lt; 70%</span>
-			</div>
 			${this.kpi_cards(currency)}
 			${this.status_banner(currency)}
 			${this.month_bars(currency)}
