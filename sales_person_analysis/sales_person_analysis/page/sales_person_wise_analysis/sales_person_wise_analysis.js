@@ -1,5 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
+// spa-colour-v2
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -310,6 +311,7 @@ class SalesPersonWiseAnalysis {
 					<div class="spa-filter-row spa-week-row"></div>
 					<div class="spa-filter-row spa-item-group-row"></div>
 				</div>
+				<div class="spa-analysis-kpis"></div>
 				<div class="spa-table-section">
 					<div class="spa-table-header">
 						<div class="spa-table-title">
@@ -330,6 +332,7 @@ class SalesPersonWiseAnalysis {
 							<div class="spa-grand-total">
 								${__("Grand Total (incl. VAT)")}
 								<span class="spa-amount">0</span>
+								<span class="spa-grand-achievement"></span>
 							</div>
 							<div class="spa-grand-total spa-payment-pending-total" style="display: none">
 								${__("Payment Pending")}
@@ -962,6 +965,7 @@ class SalesPersonWiseAnalysis {
 			this.render_table();
 			this.render_summary();
 			this.render_month_on_month();
+			this.$root.find(".spa-analysis-kpis").html(this.analysis_kpis());
 			this.save_head_filters();
 		} catch (err) {
 			if (request_id !== this.request_id) return;
@@ -969,6 +973,7 @@ class SalesPersonWiseAnalysis {
 			const text = server_message(err, __("Could not load sales data. Please try again."));
 			const error = `<div class="spa-error">${frappe.utils.escape_html(text)}</div>`;
 			this.$root.find(".spa-table-body").html(error);
+			this.$root.find(".spa-analysis-kpis").html(error);
 			this.$root.find(".spa-summary-section").html(error);
 			this.$root.find(".spa-mom-section").html(error);
 		} finally {
@@ -984,8 +989,53 @@ class SalesPersonWiseAnalysis {
 	render_loading() {
 		const loading = `<div class="spa-loading">${__("Loading...")}</div>`;
 		this.$root.find(".spa-table-body").html(loading);
+		this.$root.find(".spa-analysis-kpis").html(loading);
 		this.$root.find(".spa-summary-section").html(loading);
 		this.$root.find(".spa-mom-section").html(loading);
+	}
+
+	achievement_legend() {
+		return `<div class="spa-dash-note">
+			<span class="spa-pill spa-band-green">${__("Green")} ≥ 100%</span>
+			<span class="spa-pill spa-band-amber">${__("Amber")} 70–99%</span>
+			<span class="spa-pill spa-band-red">${__("Red")} &lt; 70%</span>
+		</div>`;
+	}
+
+	analysis_kpis() {
+		const currency = this.summary.currency || this.data.currency || this.options.currency || "";
+		const tone = band_class(this.summary.achievement);
+		const width =
+			this.summary.achievement == null
+				? 0
+				: Math.min(100, Math.max(0, flt(this.summary.achievement)));
+		return `
+			${this.achievement_legend()}
+			<div class="spa-kpi-grid">
+				<div class="spa-kpi">
+					<div class="spa-kpi-label">${__("Target")}</div>
+					<div class="spa-kpi-value">${format_currency(flt(this.summary.target), currency)}</div>
+				</div>
+				<div class="spa-kpi ${tone}"${band_style(tone)}>
+					<div class="spa-kpi-label">${__("Achieved")}</div>
+					<div class="spa-kpi-value">${format_currency(flt(this.summary.actual), currency)}</div>
+					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(tone, width)}</div>
+				</div>
+				<div class="spa-kpi ${tone}"${band_style(tone)}>
+					<div class="spa-kpi-label">${__("Achievement %")}</div>
+					<div class="spa-kpi-value">${format_percent(this.summary.achievement)}</div>
+					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(tone, width)}</div>
+				</div>
+			</div>
+		`;
+	}
+
+	heat_amount_cell(actual, pct, currency) {
+		const tone = band_class(pct);
+		return `<td class="spa-col-amount spa-heat-cell ${tone}"${band_style(tone)}>
+			<div>${format_currency(flt(actual), currency)}</div>
+			<div class="spa-heat-pct">${format_percent(pct)}</div>
+		</td>`;
 	}
 
 	table_identity_headers() {
@@ -1062,11 +1112,11 @@ class SalesPersonWiseAnalysis {
 	}
 
 	render_totals(currency) {
-		this.$root
-			.find(".spa-grand-total")
-			.first()
-			.find(".spa-amount")
-			.text(format_currency(flt(this.data.grand_total), currency));
+		const total = flt(this.data.grand_total);
+		const $grand = this.$root.find(".spa-grand-total").first().find(".spa-amount");
+		$grand.toggleClass("spa-amount-neg", total < 0);
+		$grand.text(format_currency(total, currency));
+		this.$root.find(".spa-grand-achievement").html(band_pill(this.summary.achievement));
 		const pending = [
 			[".spa-payment-pending-total", this.data.status === "Pending", this.data.payment_pending_total],
 			[
@@ -1079,7 +1129,10 @@ class SalesPersonWiseAnalysis {
 			const $total = this.$root.find(selector);
 			$total.toggle(!!visible);
 			if (visible) {
-				$total.find(".spa-amount").text(format_currency(flt(value), currency));
+				const amount = flt(value);
+				const $amount = $total.find(".spa-amount");
+				$amount.toggleClass("spa-amount-pending", amount > 0);
+				$amount.text(format_currency(amount, currency));
 			}
 		}
 	}
@@ -1119,12 +1172,12 @@ class SalesPersonWiseAnalysis {
 					<div class="spa-kpi-label">${__("Target")}</div>
 					<div class="spa-kpi-value">${target}</div>
 				</div>
-				<div class="spa-kpi ${period_band}">
+				<div class="spa-kpi ${period_band}"${band_style(period_band)}>
 					<div class="spa-kpi-label">${__("Achieved")}</div>
 					<div class="spa-kpi-value">${actual}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(period_band, period_width)}</div>
 				</div>
-				<div class="spa-kpi ${period_band}">
+				<div class="spa-kpi ${period_band}"${band_style(period_band)}>
 					<div class="spa-kpi-label">${__("Achievement %")}</div>
 					<div class="spa-kpi-value">${format_percent(dash.period_achievement)}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(period_band, period_width)}</div>
@@ -1137,7 +1190,7 @@ class SalesPersonWiseAnalysis {
 					<div class="spa-kpi-label">${__("Customers billed")}</div>
 					<div class="spa-kpi-value spa-kpi-value-sm">${frappe.utils.escape_html(billed)}</div>
 				</div>
-				<div class="spa-kpi ${year_band}">
+				<div class="spa-kpi ${year_band}"${band_style(year_band)}>
 					<div class="spa-kpi-label">${__("Year sales")}</div>
 					<div class="spa-kpi-value">${year_sales}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(year_band, year_width)}</div>
@@ -1153,7 +1206,7 @@ class SalesPersonWiseAnalysis {
 		const width = pct == null ? 0 : Math.min(100, Math.max(0, flt(pct)));
 		const text = focus.status_text || "";
 		return `
-			<div class="spa-status-banner ${tone}">
+			<div class="spa-status-banner ${tone}"${band_style(tone)}>
 				<div class="spa-status-text">${frappe.utils.escape_html(text)}</div>
 				<div class="spa-target-bar-wrap">
 					${band_fill(tone, width)}
@@ -1169,9 +1222,11 @@ class SalesPersonWiseAnalysis {
 		const cols = months
 			.map((row) => {
 				const height = max_actual ? Math.max(4, (flt(row.actual) / max_actual) * 100) : 4;
+				const tone = band_class(row.achievement);
+				const fill = BAND_FILL[tone] || "#d0d0d0";
 				return `<div class="spa-month-bar-col">
 					<div class="spa-month-bar-track">
-						<span class="spa-month-bar ${band_class(row.achievement)}" style="height: ${height}%"></span>
+						<span class="spa-month-bar ${tone}" style="height: ${height}%; background: ${fill}"></span>
 					</div>
 					<div class="spa-month-bar-label">${frappe.utils.escape_html(row.label || String(row.month))}</div>
 					<div class="spa-month-bar-amount">${format_currency(flt(row.actual), currency)}</div>
@@ -1247,7 +1302,7 @@ class SalesPersonWiseAnalysis {
 						const target = this.map_month_value(person.target_by_month, row.month);
 						const pct = target ? (actual / target) * 100 : null;
 						const tone = band_class(pct);
-						return `<td class="spa-col-amount spa-heat-cell ${tone}">${band_pill(pct)}</td>`;
+						return `<td class="spa-col-amount spa-heat-cell ${tone}"${band_style(tone)}>${band_pill(pct)}</td>`;
 					})
 					.join("");
 				return `<tr data-summary-person="${name}">
@@ -1255,7 +1310,7 @@ class SalesPersonWiseAnalysis {
 					${cells}
 					<td class="spa-col-amount">${format_currency(flt(person.actual), currency)}</td>
 					<td class="spa-col-amount">${format_currency(flt(person.target), currency)}</td>
-					<td class="spa-col-amount spa-heat-cell ${band_class(person.achievement)}">${band_pill(person.achievement)}</td>
+					<td class="spa-col-amount spa-heat-cell ${band_class(person.achievement)}"${band_style(band_class(person.achievement))}>${band_pill(person.achievement)}</td>
 					<td class="spa-col-num">${idx + 1}</td>
 				</tr>`;
 			})
@@ -1568,30 +1623,28 @@ class SalesPersonWiseAnalysis {
 		} else if (people.length) {
 			body = people
 				.map((person) => {
-					const by_month = person.by_month || {};
 					const cells = months
 						.map((row) => {
-							const value = by_month[row.month] ?? by_month[String(row.month)] ?? 0;
-							return `<td class="spa-col-amount">${format_currency(flt(value), currency)}</td>`;
+							const actual = this.map_month_value(person.by_month, row.month);
+							const target = this.map_month_value(person.target_by_month, row.month);
+							const pct = target ? (actual / target) * 100 : null;
+							return this.heat_amount_cell(actual, pct, currency);
 						})
 						.join("");
 					return `<tr>
 						<td class="spa-mom-sticky">${frappe.utils.escape_html(person.sales_person)}</td>
 						${cells}
-						<td class="spa-col-amount">${format_currency(flt(person.actual), currency)}</td>
+						${this.heat_amount_cell(person.actual, person.achievement, currency)}
 					</tr>`;
 				})
 				.join("");
 			const total_cells = months
-				.map(
-					(row) =>
-						`<td class="spa-col-amount">${format_currency(flt(row.actual), currency)}</td>`
-				)
+				.map((row) => this.heat_amount_cell(row.actual, row.achievement, currency))
 				.join("");
 			foot = `<tfoot><tr>
 				<td class="spa-mom-sticky">${__("Total")}</td>
 				${total_cells}
-				<td class="spa-col-amount">${format_currency(flt(this.summary.actual), currency)}</td>
+				${this.heat_amount_cell(this.summary.actual, this.summary.achievement, currency)}
 			</tr></tfoot>`;
 		} else {
 			const change_total = months.reduce((sum, row) => sum + flt(row.change), 0);
@@ -1611,8 +1664,8 @@ class SalesPersonWiseAnalysis {
 				},
 				{
 					label: __("Achievement"),
-					cell: (row) => format_percent(row.achievement),
-					total: format_percent(this.summary.achievement),
+					cell: (row) => band_pill(row.achievement),
+					total: band_pill(this.summary.achievement),
 				},
 				{
 					label: __("Change"),
@@ -1645,19 +1698,18 @@ class SalesPersonWiseAnalysis {
 		}
 
 		this.$root.find(".spa-mom-section").html(`
-			<div class="spa-summary-header">
-				<div class="spa-table-title">
-					<span class="spa-summary-title">${frappe.utils.escape_html(title)}</span>
+			${this.achievement_legend()}
+			<div class="spa-dash-block spa-mom-card">
+				<div class="spa-dash-heading">${frappe.utils.escape_html(title)}</div>
+				<div class="spa-table-wrap">
+					<table class="spa-table table spa-mom-table">
+						<thead>
+							<tr>${header_html}</tr>
+						</thead>
+						<tbody>${body}</tbody>
+						${foot}
+					</table>
 				</div>
-			</div>
-			<div class="spa-table-wrap">
-				<table class="spa-table table spa-mom-table">
-					<thead>
-						<tr>${header_html}</tr>
-					</thead>
-					<tbody>${body}</tbody>
-					${foot}
-				</table>
 			</div>
 		`);
 	}
@@ -1687,10 +1739,14 @@ class SalesPersonWiseAnalysis {
 					.map((cell) => `<td>${cell}</td>`)
 					.join("");
 				const amounts = money
-					.map(
-						(column) =>
-							`<td class="spa-col-amount">${format_currency(flt(row[column.key]), currency)}</td>`
-					)
+					.map((column) => {
+						const value = flt(row[column.key]);
+						const html =
+							column.key === "payment_pending" || column.key === "delivery_pending"
+								? format_pending_amount(value, currency)
+								: format_signed_amount(value, currency);
+						return `<td class="spa-col-amount">${html}</td>`;
+					})
 					.join("");
 				return `<tr>
 					<td class="spa-col-num">${start + idx + 1}</td>
@@ -1790,6 +1846,24 @@ function server_message(err, fallback) {
 	return fallback;
 }
 
+const BAND_FILL = {
+	"spa-band-green": "#1f8a5b",
+	"spa-band-amber": "#c98a12",
+	"spa-band-red": "#c4413a",
+};
+
+const BAND_BG = {
+	"spa-band-green": "#e3f4ec",
+	"spa-band-amber": "#fbf1dc",
+	"spa-band-red": "#f9e4e2",
+};
+
+const BAND_TEXT = {
+	"spa-band-green": "#1f8a5b",
+	"spa-band-amber": "#9a6a0a",
+	"spa-band-red": "#c4413a",
+};
+
 function format_percent(value) {
 	if (value == null || value === "") return "—";
 	return `${flt(value, 2)}%`;
@@ -1803,13 +1877,34 @@ function band_class(value) {
 	return "spa-band-red";
 }
 
+function band_style(tone) {
+	if (!tone || !BAND_BG[tone]) return "";
+	return ` style="background: ${BAND_BG[tone]}; color: ${BAND_TEXT[tone]}"`;
+}
+
 function band_fill(tone, width) {
 	const cls = tone ? ` ${tone}` : "";
 	const w = Math.min(100, Math.max(0, flt(width)));
-	return `<span class="spa-target-bar${cls}" style="width: ${w}%"></span>`;
+	const fill = BAND_FILL[tone] || "#d0d0d0";
+	return `<span class="spa-target-bar${cls}" style="width: ${w}%; background: ${fill}"></span>`;
 }
 
 function band_pill(value) {
 	if (value == null || value === "") return `<span class="spa-pill">—</span>`;
-	return `<span class="spa-pill ${band_class(value)}">${format_percent(value)}</span>`;
+	const tone = band_class(value);
+	return `<span class="spa-pill ${tone}"${band_style(tone)}>${format_percent(value)}</span>`;
+}
+
+function format_signed_amount(value, currency) {
+	const amount = flt(value);
+	const html = format_currency(amount, currency);
+	if (amount < 0) return `<span class="spa-amount-neg">${html}</span>`;
+	return html;
+}
+
+function format_pending_amount(value, currency) {
+	const amount = flt(value);
+	const html = format_currency(amount, currency);
+	if (amount > 0) return `<span class="spa-amount-pending">${html}</span>`;
+	return html;
 }

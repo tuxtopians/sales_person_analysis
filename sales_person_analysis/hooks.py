@@ -35,7 +35,7 @@ required_apps = ["erpnext"]
 
 # include js, css files in header of desk.html
 # app_include_css = "/assets/sales_person_analysis/css/sales_person_analysis.css"
-# app_include_js = "/assets/sales_person_analysis/js/sales_person_analysis.js"
+app_include_js = "/assets/sales_person_analysis/js/spa_bust_page_cache.js"
 
 # include js, css files in header of web template
 # web_include_css = "/assets/sales_person_analysis/css/sales_person_analysis.css"

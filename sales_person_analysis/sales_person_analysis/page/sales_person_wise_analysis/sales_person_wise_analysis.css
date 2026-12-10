@@ -522,11 +522,11 @@
 }
 
 .spa-page .spa-change-up {
-	color: var(--green-600, #1e8e3e);
+	color: #1f8a5b;
 }
 
 .spa-page .spa-change-down {
-	color: var(--red-500, #e24c4c);
+	color: #c4413a;
 }
 
 .spa-page .spa-kpi-bar {
@@ -554,36 +554,61 @@
 	background: var(--subtle-fg, #f3f3f3);
 }
 
-.spa-page .spa-pill.spa-band-green,
-.spa-page .spa-kpi.spa-band-green,
-.spa-page .spa-status-banner.spa-band-green,
-.spa-page .spa-heat-cell.spa-band-green {
-	background: #e3f4ec;
-	color: #1f8a5b;
-}
-
-.spa-page .spa-pill.spa-band-amber,
-.spa-page .spa-kpi.spa-band-amber,
-.spa-page .spa-status-banner.spa-band-amber,
-.spa-page .spa-heat-cell.spa-band-amber {
-	background: #fbf1dc;
-	color: #9a6a0a;
-}
-
-.spa-page .spa-pill.spa-band-red,
-.spa-page .spa-kpi.spa-band-red,
-.spa-page .spa-status-banner.spa-band-red,
-.spa-page .spa-heat-cell.spa-band-red {
-	background: #f9e4e2;
-	color: #c4413a;
-}
-
+/* spa-colour-v2 */
 .spa-page .spa-status-banner {
 	background: #fff;
 	border: 1px solid #e3e7ee;
 	border-radius: 10px;
 	padding: 16px 18px;
 	margin-bottom: 16px;
+}
+
+.spa-page .spa-pill.spa-band-green,
+.spa-page .spa-kpi.spa-band-green,
+.spa-page .spa-status-banner.spa-band-green,
+.spa-page table.table td.spa-heat-cell.spa-band-green {
+	background: #e3f4ec !important;
+	color: #1f8a5b !important;
+}
+
+.spa-page .spa-status-banner.spa-band-green {
+	border-color: #bfe3d0;
+}
+
+.spa-page .spa-pill.spa-band-amber,
+.spa-page .spa-kpi.spa-band-amber,
+.spa-page .spa-status-banner.spa-band-amber,
+.spa-page table.table td.spa-heat-cell.spa-band-amber {
+	background: #fbf1dc !important;
+	color: #9a6a0a !important;
+}
+
+.spa-page .spa-status-banner.spa-band-amber {
+	border-color: #f0dcae;
+}
+
+.spa-page .spa-pill.spa-band-red,
+.spa-page .spa-kpi.spa-band-red,
+.spa-page .spa-status-banner.spa-band-red,
+.spa-page table.table td.spa-heat-cell.spa-band-red {
+	background: #f9e4e2 !important;
+	color: #c4413a !important;
+}
+
+.spa-page .spa-status-banner.spa-band-red {
+	border-color: #efc4c0;
+}
+
+.spa-page table.table tbody tr:hover td.spa-heat-cell.spa-band-green {
+	background: #d4edda !important;
+}
+
+.spa-page table.table tbody tr:hover td.spa-heat-cell.spa-band-amber {
+	background: #f6e4b8 !important;
+}
+
+.spa-page table.table tbody tr:hover td.spa-heat-cell.spa-band-red {
+	background: #f5d0cc !important;
 }
 
 .spa-page .spa-status-banner .spa-target-bar-wrap {
@@ -781,6 +806,50 @@
 	padding-bottom: 0.4rem;
 }
 
-.spa-page .spa-summary-section .spa-mom-table .spa-mom-sticky {
+.spa-page .spa-summary-section .spa-mom-table .spa-mom-sticky,
+.spa-page .spa-mom-table .spa-mom-sticky {
 	background: #fff;
+}
+
+.spa-page .spa-dash-note {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	background: #eef3fe;
+	border: 1px solid #d3defa;
+	border-radius: 10px;
+	font-size: 13px;
+	color: #3b4a6b;
+	padding: 10px 14px;
+	margin-bottom: 16px;
+}
+
+.spa-page .spa-analysis-kpis {
+	margin-bottom: 16px;
+}
+
+.spa-page .spa-heat-pct {
+	font-size: 11px;
+	font-weight: 600;
+	margin-top: 0.15rem;
+}
+
+.spa-page .spa-amount-neg {
+	color: #c4413a;
+	font-weight: 600;
+}
+
+.spa-page .spa-amount-pending {
+	color: #9a6a0a;
+	font-weight: 600;
+}
+
+.spa-page .spa-grand-achievement {
+	margin-inline-start: 0.5rem;
+	vertical-align: middle;
+}
+
+.spa-page .spa-mom-card {
+	margin-bottom: 0;
 }
