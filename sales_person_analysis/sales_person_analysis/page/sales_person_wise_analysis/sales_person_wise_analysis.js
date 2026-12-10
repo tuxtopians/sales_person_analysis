@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v5
+// spa-colour-v6
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -1510,7 +1510,7 @@ class SalesPersonWiseAnalysis {
 	mix_hbar(title, rows, currency) {
 		const list = rows || [];
 		if (!list.length) {
-			return `<div class="spa-dash-block">
+			return `<div class="spa-dash-block spa-mix-chart">
 				<div class="spa-dash-heading">${title}</div>
 				<div class="spa-muted">${__("No sales found for the selected filters.")}</div>
 			</div>`;
@@ -1520,15 +1520,12 @@ class SalesPersonWiseAnalysis {
 			.map((row, index) => {
 				const amount = flt(row.amount);
 				const width = max ? Math.max(2, (amount / max) * 100) : 2;
-				const pct = max ? (amount / max) * 100 : null;
-				const tone = band_class(pct);
-				const fill = BAND_FILL[tone] || "#2f5bd3";
 				const opacity = Math.max(0.45, 1 - index * 0.055);
 				const name = frappe.utils.escape_html(row.name || "");
 				return `<div class="spa-hbar-row">
 					<div class="spa-hbar-label" title="${name}">${name}</div>
 					<div class="spa-hbar-track">
-						<span class="spa-hbar ${tone}" style="width: ${width}%; background-color: ${fill} !important; opacity: ${opacity}"></span>
+						<span class="spa-hbar" style="width: ${width}%; opacity: ${opacity}"></span>
 					</div>
 					<div class="spa-hbar-meta">${format_short_html(amount, currency)} · ${format_percent(
 						row.share
@@ -1536,7 +1533,7 @@ class SalesPersonWiseAnalysis {
 				</div>`;
 			})
 			.join("");
-		return `<div class="spa-dash-block">
+		return `<div class="spa-dash-block spa-mix-chart">
 			<div class="spa-dash-heading">${title}</div>
 			<div class="spa-hbar-list">${items}</div>
 		</div>`;
@@ -1673,8 +1670,8 @@ class SalesPersonWiseAnalysis {
 			${this.leaderboard(currency)}
 			${this.heatmap(currency)}
 			${this.focus_block(currency)}
+			${this.mix_hbar(__("Sales by item group"), this.dashboard.categories, currency)}
 			<div class="spa-mix-grid">
-				${this.mix_hbar(__("Sales by item group"), this.dashboard.categories, currency)}
 				${
 					(this.dashboard && this.dashboard.view) === "person"
 						? this.mix_bars(__("Top brands"), this.dashboard.brands, currency)

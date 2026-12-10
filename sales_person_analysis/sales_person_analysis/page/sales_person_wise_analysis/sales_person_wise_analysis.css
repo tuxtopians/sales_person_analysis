@@ -554,7 +554,7 @@
 	background: var(--subtle-fg, #f3f3f3);
 }
 
-/* spa-colour-v5 */
+/* spa-colour-v6 */
 .spa-page .spa-status-banner {
 	background: #fff;
 	border: 1px solid #e3e7ee;
@@ -880,9 +880,15 @@
 	text-overflow: ellipsis;
 }
 
+.spa-page .spa-mix-chart {
+	margin-bottom: 16px;
+}
+
 .spa-page .spa-hbar-track {
 	height: 17px;
-	background: transparent;
+	background: #eef1f6;
+	border-radius: 3px;
+	overflow: hidden;
 }
 
 .spa-page .spa-hbar {

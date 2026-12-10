@@ -55,7 +55,7 @@ The page has three tabs, in order: **Dashboard**, **Analysis**, and **Month on M
 
 Dashboard, Analysis, and Month on Month use the same achievement colours: green is 100% or more of target, amber is 70–99%, red is below 70%. When a period has no Sales Person target, the same bands use an even monthly pace (year sales ÷ 12) so the colours still show. Analysis shows Target / Achieved / Achievement % cards and colours negative totals red. Month on Month colours each person-month cell by actual vs that month’s target, or vs pace when the target is missing.
 
-Dashboard and Month on Month amounts show in thousands (K). Hover a value to see the full amount. The Analysis table keeps full currency values. A person tracker adds a customer → brand → item group qty table. Click a leaderboard or heatmap row to open that person’s tracker. The page-head Sales Person filter returns to the team view.
+Dashboard **Sales by item group** is a horizontal bar chart (name on the left, blue bar by share, amount and percent on the right). Dashboard and Month on Month amounts show in thousands (K). Hover a value to see the full amount. The Analysis table keeps full currency values. A person tracker adds a customer → brand → item group qty table. Click a leaderboard or heatmap row to open that person’s tracker. The page-head Sales Person filter returns to the team view.
 
 Targets are **Sales Person → Target Detail** for fiscal years that overlap the selected calendar months. A Monthly Distribution on the target row splits the annual amount across those months; otherwise each in-range month is one twelfth. An item-group chip uses matching target rows, or the overall (blank item group) target when none match.
 
