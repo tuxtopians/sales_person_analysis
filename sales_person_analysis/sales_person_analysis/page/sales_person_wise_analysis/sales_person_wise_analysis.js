@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v6
+// spa-colour-v7
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -1670,8 +1670,8 @@ class SalesPersonWiseAnalysis {
 			${this.leaderboard(currency)}
 			${this.heatmap(currency)}
 			${this.focus_block(currency)}
-			${this.mix_hbar(__("Sales by item group"), this.dashboard.categories, currency)}
 			<div class="spa-mix-grid">
+				${this.mix_bars(__("Sales by item group"), this.dashboard.categories, currency)}
 				${
 					(this.dashboard && this.dashboard.view) === "person"
 						? this.mix_bars(__("Top brands"), this.dashboard.brands, currency)
