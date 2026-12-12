@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v7
+// spa-colour-v8
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -1975,14 +1975,10 @@ function format_percent(value) {
 function format_short_amount(value, currency) {
 	const n = flt(value);
 	const abs = Math.abs(n);
-	if (abs < 1000) return format_currency(n, currency);
-	const scaled = abs / 1000;
-	const decimals = scaled >= 100 ? 0 : 1;
-	const compact = (n < 0 ? -1 : 1) * Number(scaled.toFixed(decimals));
-	let text = String(format_currency(compact, currency));
-	text = text.replace(/(\.\d*?)0+(?=\s*[^\d]|$)/, "$1");
-	text = text.replace(/[.,](?=\s*[^\d]|$)/, "");
-	return `${text}K`;
+	if (abs < 1_000_000) return format_currency(n, currency);
+	const scaled = abs / 1_000_000;
+	const compact = (n < 0 ? -1 : 1) * Number(scaled.toFixed(2));
+	return `${format_currency(compact, currency)}M`;
 }
 
 function format_short_html(value, currency) {
