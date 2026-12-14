@@ -288,7 +288,8 @@
 	background: var(--subtle-fg, #fafafa);
 }
 
-.spa-page table.spa-table tbody tr.spa-row-clickable {
+.spa-page table.spa-table tbody tr.spa-row-clickable,
+.spa-page [data-customer] {
 	cursor: pointer;
 }
 

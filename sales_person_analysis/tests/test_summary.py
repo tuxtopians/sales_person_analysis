@@ -262,6 +262,49 @@ class TestSalesPersonSummary(IntegrationTestCase):
 		self.assertAlmostEqual(flt(by_month[1]), flt(jan_si.base_grand_total), places=2)
 		self.assertAlmostEqual(flt(by_month[2]), flt(feb_si.base_grand_total), places=2)
 
+	def test_customer_filter_limits_summary_actual(self):
+		item, _customer = self._require_setup()
+		person = tu.ensure_sales_person("_SPA Summary Customer Filter")
+		customer_a = tu.ensure_customer("_SPA Summary Filter A")
+		customer_b = tu.ensure_customer("_SPA Summary Filter B")
+		posting_date = today()
+		si_a = tu.make_si(
+			company_name=self.company,
+			customer=customer_a,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=120,
+			sales_persons=[person],
+		)
+		si_b = tu.make_si(
+			company_name=self.company,
+			customer=customer_b,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=80,
+			sales_persons=[person],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", si_a.name))
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", si_b.name))
+		filters = self._filters(
+			year=getdate(posting_date).year,
+			sales_persons=[person],
+			customers=[customer_a],
+		)
+		summary = get_sales_person_summary(filters)
+		self.assertAlmostEqual(flt(summary["actual"]), flt(si_a.base_grand_total), places=2)
+		self.assertEqual(cint_docs(summary, person), 1)
+		table = get_customer_wise_sales({**filters, "group_by": "Invoice"})
+		self.assertAlmostEqual(flt(summary["actual"]), flt(table["grand_total"]), places=2)
+		unfiltered = get_sales_person_summary({**filters, "customers": []})
+		self.assertAlmostEqual(
+			flt(unfiltered["actual"]),
+			flt(si_a.base_grand_total) + flt(si_b.base_grand_total),
+			places=2,
+		)
+
 	def test_guest_cannot_call_without_permission(self):
 		frappe.set_user("Guest")
 		try:
