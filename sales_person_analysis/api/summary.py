@@ -67,7 +67,7 @@ _MONTH_NAME = {
 
 
 @frappe.whitelist()
-def get_sales_person_summary(filters=None):
+def get_sales_person_summary(filters=None, customers=None):
 	"""KPIs, per-person ranking, and month-on-month actual vs target."""
 	filters = frappe._dict(frappe.parse_json(filters) if isinstance(filters, str) else (filters or {}))
 	filters.pop("allowed_sales_persons", None)
@@ -91,7 +91,7 @@ def get_sales_person_summary(filters=None):
 	months_in_view = list(month_nums or ALL_MONTHS)
 	weeks = parse_week_list(filters.get("weeks"))
 	item_groups = _parse_names(filters.get("item_groups"))
-	customers = _parse_customers(filters)
+	customers = _parse_customers(filters, customers)
 
 	query = dict(
 		doctype=doctype,

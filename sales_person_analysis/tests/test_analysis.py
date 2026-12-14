@@ -2101,3 +2101,24 @@ class TestAnalysisAPI(IntegrationTestCase):
 		customers = {row["customer"] for row in unfiltered["rows"]}
 		self.assertIn(customer_a, customers)
 		self.assertIn(customer_b, customers)
+
+		display_name = "AL NATHIR COMPUTER FOR IMPORT"
+		for name in (si_a1.name, si_a2.name):
+			frappe.db.set_value("Sales Invoice", name, "customer_name", display_name)
+		by_name = get_customer_wise_sales({**filters, "customers": [display_name]})
+		self.assertEqual({row["invoice"] for row in by_name["rows"]}, invoices)
+		self.assertNotIn(si_b.name, {row["invoice"] for row in by_name["rows"]})
+		self.assertAlmostEqual(flt(by_name["grand_total"]), flt(result["grand_total"]), places=2)
+
+		by_dict = get_customer_wise_sales({**filters, "customers": {"0": display_name}})
+		self.assertEqual({row["invoice"] for row in by_dict["rows"]}, invoices)
+
+		without_list = dict(filters)
+		without_list.pop("customers")
+		by_argument = get_customer_wise_sales(without_list, customers=[customer_a])
+		self.assertEqual({row["invoice"] for row in by_argument["rows"]}, invoices)
+
+		by_label = get_customer_wise_sales(
+			{**filters, "customers": [], "customer_names": [display_name]}
+		)
+		self.assertEqual({row["invoice"] for row in by_label["rows"]}, invoices)

@@ -59,7 +59,7 @@ CROSS_SELL_MAX_GROUPS = 3
 
 
 @frappe.whitelist()
-def get_sales_person_dashboard(filters=None):
+def get_sales_person_dashboard(filters=None, customers=None):
 	"""Period KPIs, mix, customers, focus, and year heatmap inputs."""
 	filters = frappe._dict(frappe.parse_json(filters) if isinstance(filters, str) else (filters or {}))
 	filters.pop("allowed_sales_persons", None)
@@ -80,7 +80,7 @@ def get_sales_person_dashboard(filters=None):
 	company = _get_company()
 	meta = DOCTYPE_META[doctype]
 	item_groups = _parse_names(filters.get("item_groups"))
-	customers_filter = _parse_customers(filters)
+	customers_filter = _parse_customers(filters, customers)
 	period_months = [dashboard_month] if dashboard_month else list(ALL_MONTHS)
 	year_months = list(ALL_MONTHS)
 

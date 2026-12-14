@@ -167,7 +167,7 @@ def get_period_options(half=None, quarter=None, year=None):
 
 
 @frappe.whitelist()
-def get_customer_wise_sales(filters=None):
+def get_customer_wise_sales(filters=None, customers=None):
 	"""Paginated customer-wise sales for the selected document type and filters."""
 	filters = frappe._dict(frappe.parse_json(filters) if isinstance(filters, str) else (filters or {}))
 	# Ignore a client-supplied allow-list. Export uses this same method.
@@ -190,7 +190,7 @@ def get_customer_wise_sales(filters=None):
 	# no mapped role cannot hide behind an empty filter combination.
 	sales_persons = enforce_sales_person_filter(_parse_names(filters.get("sales_persons")))
 	company = _get_company()
-	customers = _parse_customers(filters)
+	customers = _parse_customers(filters, customers)
 
 	month_nums = resolve_months(filters.get("half"), filters.get("quarter"), filters.get("months"))
 	if month_nums is not None and not month_nums:
@@ -239,6 +239,10 @@ def get_customer_wise_sales(filters=None):
 			status,
 			delivery_status,
 		)
+
+	rows, grand_total, group_count, pending_totals = _restrict_customer_rows(
+		rows, grand_total, group_count, pending_totals, customers, group_by
+	)
 
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
 	result = {
@@ -919,12 +923,38 @@ def _parse_names(value) -> list[str]:
 	return [str(v).strip() for v in value if v and str(v).strip()]
 
 
-def _parse_customers(filters) -> list[str]:
-	"""customers list, or a single customer, from the request filters."""
-	customers = _parse_names(filters.get("customers"))
-	if customers:
-		return customers
-	return _parse_names(filters.get("customer"))
+def _customer_values(value) -> list[str]:
+	"""Customer ids or names from a list, a JSON string, or a form-encoded dict."""
+	if isinstance(value, dict):
+		value = list(value.values())
+	elif isinstance(value, str) and value.strip().startswith("{"):
+		try:
+			parsed = frappe.parse_json(value)
+		except ValueError:
+			parsed = None
+		if isinstance(parsed, dict):
+			value = list(parsed.values())
+	return _parse_names(value)
+
+
+def _parse_customers(filters, customers=None) -> list[str]:
+	"""customers list, or a single customer, from the request filters.
+
+	The desk also sends the selected display names. Matching those keeps the
+	filter on that customer when the stored value is the name rather than the
+	Customer id. A top-level customers argument covers a request whose filters
+	object arrived without the list.
+	"""
+	filters = filters or {}
+	parsed = _customer_values(filters.get("customers"))
+	if not parsed:
+		parsed = _customer_values(filters.get("customer"))
+	if not parsed:
+		parsed = _customer_values(customers)
+	names = _customer_values(filters.get("customer_names"))
+	if names:
+		parsed = list(dict.fromkeys([*parsed, *names]))
+	return parsed
 
 
 def _base_conditions(
@@ -985,7 +1015,11 @@ def _base_conditions(
 		values["sales_persons"] = sales_persons
 
 	if customers:
-		conditions.append("doc.customer IN %(customers)s")
+		# Customer id is the document name. On a naming-series site that id is
+		# not the name shown in the table, so the display name matches too.
+		conditions.append(
+			"(doc.customer IN %(customers)s OR IFNULL(doc.customer_name, '') IN %(customers)s)"
+		)
 		values["customers"] = customers
 
 	return conditions, values
@@ -1227,6 +1261,26 @@ def _limit_clause(values, page, page_size, export, customer_count):
 	else:
 		values = {**values, "limit": page_size, "offset": (page - 1) * page_size}
 	return "LIMIT %(limit)s OFFSET %(offset)s", values
+
+
+def _restrict_customer_rows(rows, grand_total, group_count, pending_totals, customers, group_by):
+	"""Drop invoice and customer rows that are outside the selected customer.
+
+	The query already limits by customer id or customer name. This keeps a row
+	from another customer off the page if that predicate was not applied.
+	"""
+	if not customers or group_by not in (GROUP_CUSTOMER, GROUP_INVOICE):
+		return rows, grand_total, group_count, pending_totals
+	wanted = {str(value) for value in customers if value}
+	kept = [
+		row
+		for row in rows
+		if str(row.get("customer") or "") in wanted or str(row.get("customer_name") or "") in wanted
+	]
+	if len(kept) == len(rows):
+		return rows, grand_total, group_count, pending_totals
+	pending = {key: sum(flt(row.get(key)) for row in kept) for key in (pending_totals or {})}
+	return kept, sum(flt(row.get("amount")) for row in kept), len(kept), pending
 
 
 def _row_as_dict(row) -> frappe._dict:

@@ -146,6 +146,24 @@ class TestSalesPersonDashboard(IntegrationTestCase):
 		self.assertEqual([row["customer"] for row in dash["customers"]], [customer_a])
 		self.assertTrue(dash["detail"])
 		self.assertTrue(all(row["customer"] == customer_a for row in dash["detail"]))
+		by_argument = get_sales_person_dashboard(
+			self._filters(year=year, sales_persons=[person], dashboard_month=month),
+			customers=[customer_a],
+		)
+		self.assertAlmostEqual(flt(by_argument["period_actual"]), flt(si_a.base_grand_total), places=2)
+		self.assertEqual([row["customer"] for row in by_argument["customers"]], [customer_a])
+		display_name = "AL NATHIR COMPUTER FOR IMPORT"
+		frappe.db.set_value("Sales Invoice", si_a.name, "customer_name", display_name)
+		by_name = get_sales_person_dashboard(
+			self._filters(
+				year=year,
+				sales_persons=[person],
+				dashboard_month=month,
+				customers=[display_name],
+			)
+		)
+		self.assertAlmostEqual(flt(by_name["period_actual"]), flt(si_a.base_grand_total), places=2)
+		self.assertEqual([row["customer"] for row in by_name["customers"]], [customer_a])
 
 	def test_guest_cannot_call_without_permission(self):
 		frappe.set_user("Guest")

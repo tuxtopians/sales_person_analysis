@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v9
+// spa-colour-v10
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -529,6 +529,14 @@ class SalesPersonWiseAnalysis {
 			this.schedule_refresh();
 		});
 
+		this.$root.on("click", "a[data-filter-customer]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const customer = String($(e.currentTarget).attr("data-filter-customer") || "");
+			const customer_name = String($(e.currentTarget).attr("data-customer-name") || "");
+			this.filter_to_customer(customer, customer_name);
+		});
+
 		this.$root.on("click", "[data-customer]", (e) => {
 			if ($(e.target).closest("a, button").length) return;
 			const customer = String($(e.currentTarget).attr("data-customer") || "");
@@ -559,6 +567,7 @@ class SalesPersonWiseAnalysis {
 			this.state.customers[0] === customer &&
 			this.state.group_by === "Invoice";
 		if (already) return;
+		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.customers = [customer];
 		this.state.customer_labels = {
 			...this.state.customer_labels,
@@ -580,6 +589,7 @@ class SalesPersonWiseAnalysis {
 
 	clear_customer_filter() {
 		if (!this.state.customers.length) return;
+		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.customers = [];
 		if (this._restore_group_by) {
 			this.state.group_by = this._restore_group_by;
@@ -1013,6 +1023,9 @@ class SalesPersonWiseAnalysis {
 			sales_persons: this.state.sales_persons.slice(),
 			item_groups: this.state.item_groups.slice(),
 			customers: (this.state.customers || []).slice(),
+			customer_names: (this.state.customers || []).map(
+				(id) => (this.state.customer_labels || {})[id] || id
+			),
 			page: this.state.page,
 			page_size: this.page_size,
 			...extra,
@@ -1027,29 +1040,42 @@ class SalesPersonWiseAnalysis {
 		this.loading = true;
 		this.pending_refresh = false;
 		const request_id = ++this.request_id;
+		const filter_generation = this.filter_generation || 0;
 		this.render_loading();
 
 		try {
 			const filters = this.get_filters();
+			const requested_customers = (filters.customers || []).slice();
 			const dashboard_filters = {
 				...filters,
 				dashboard_month: this.state.dashboard_month,
 			};
+			const customers = JSON.stringify(requested_customers);
 			const [message, summary, dashboard] = await Promise.all([
 				frappe.xcall("sales_person_analysis.api.analysis.get_customer_wise_sales", {
-					filters,
+					filters: JSON.stringify(filters),
+					customers,
 				}),
 				frappe.xcall("sales_person_analysis.api.summary.get_sales_person_summary", {
-					filters,
+					filters: JSON.stringify(filters),
+					customers,
 				}),
 				frappe.xcall("sales_person_analysis.api.dashboard.get_sales_person_dashboard", {
-					filters: dashboard_filters,
+					filters: JSON.stringify(dashboard_filters),
+					customers,
 				}),
 			]);
 			if (request_id !== this.request_id) return;
+			if (
+				filter_generation !== (this.filter_generation || 0) ||
+				!this.same_customers(requested_customers, this.state.customers)
+			) {
+				this.pending_refresh = true;
+				return;
+			}
 			this.data = message;
 			this.summary = summary;
-			this.dashboard = dashboard;
+			this.dashboard = this.dashboard_for_selected_customer(dashboard);
 			this.options.currency = message.currency || summary.currency || dashboard.currency || this.options.currency;
 			this.render_table();
 			this.render_summary();
@@ -1171,7 +1197,11 @@ class SalesPersonWiseAnalysis {
 					? `<a href="/app/${route}/${encodeURIComponent(invoice_id)}">${invoice}</a>`
 					: invoice;
 				const customer_cell = row.customer
-					? `<a href="/app/customer/${encodeURIComponent(row.customer)}">${customer_name}</a>`
+					? `<a href="/app/customer/${encodeURIComponent(row.customer)}" class="spa-customer-link" data-filter-customer="${frappe.utils.escape_html(
+							row.customer
+					  )}" data-customer-name="${frappe.utils.escape_html(
+							row.customer_name || row.customer
+					  )}">${customer_name}</a>`
 					: customer_name;
 				return [invoice_cell, customer_cell];
 			}
@@ -1911,15 +1941,75 @@ class SalesPersonWiseAnalysis {
 		`);
 	}
 
+	same_customers(left, right) {
+		const a = (left || []).map(String);
+		const b = (right || []).map(String);
+		if (a.length !== b.length) return false;
+		return a.every((value, index) => value === b[index]);
+	}
+
+	customer_matches_selection(row) {
+		const selected = this.state.customers || [];
+		if (!selected.length || !row) return true;
+		if (!row.customer && !row.customer_name) return true;
+		const ids = new Set(selected.map(String));
+		const labels = new Set(
+			selected.map((id) => String((this.state.customer_labels || {})[id] || id))
+		);
+		const id = String(row.customer || "");
+		const name = String(row.customer_name || "");
+		return ids.has(id) || ids.has(name) || labels.has(id) || labels.has(name);
+	}
+
+	rows_for_selected_customer(rows) {
+		const selected = this.state.customers || [];
+		if (!selected.length) return { rows: rows || [], dropped: false };
+		let saw_customer = false;
+		const kept = (rows || []).filter((row) => {
+			if (row.customer || row.customer_name) saw_customer = true;
+			return this.customer_matches_selection(row);
+		});
+		return { rows: kept, dropped: saw_customer && kept.length !== (rows || []).length };
+	}
+
+	dashboard_for_selected_customer(dashboard) {
+		if (!dashboard || !(this.state.customers || []).length) return dashboard;
+		const next = { ...dashboard };
+		["customers", "detail"].forEach((key) => {
+			if (Array.isArray(next[key])) {
+				next[key] = next[key].filter((row) => this.customer_matches_selection(row));
+			}
+		});
+		if (next.focus && typeof next.focus === "object") {
+			const focus = { ...next.focus };
+			["protect", "win_back", "dropping", "cross_sell"].forEach((key) => {
+				if (Array.isArray(focus[key])) {
+					focus[key] = focus[key].filter((row) => this.customer_matches_selection(row));
+				}
+			});
+			if (focus.concentration && !this.customer_matches_selection(focus.concentration)) {
+				focus.concentration = null;
+			}
+			next.focus = focus;
+		}
+		return next;
+	}
+
 	render_table() {
 		const currency = this.data.currency || this.options.currency || "";
-		const count = cint(this.data.customer_count);
+		const view = this.rows_for_selected_customer(this.data.rows || []);
+		const rows = view.rows;
+		let count = cint(this.data.customer_count);
+		if (view.dropped) {
+			count = rows.length;
+			const amount = rows.reduce((sum, row) => sum + flt(row.amount), 0);
+			this.data = { ...this.data, grand_total: amount, customer_count: count };
+			this.summary = { ...this.summary, actual: amount };
+		}
 		this.$root.find(".spa-analysis-title").text(this.group_title());
 		this.$root.find(".spa-count").text(this.group_count_text(count));
 		this.render_customer_filter();
 		this.render_totals(currency);
-
-		const rows = this.data.rows || [];
 		const start = (cint(this.data.page) - 1) * cint(this.data.page_size || this.page_size);
 		const money = this.money_columns(currency);
 		const headers = this.table_identity_headers().concat(money.map((column) => column.label));
@@ -2011,6 +2101,7 @@ class SalesPersonWiseAnalysis {
 	}
 
 	async clear_filters() {
+		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state = {
 			...this.state,
 			doctype: "Sales Invoice",

@@ -304,6 +304,12 @@ class TestSalesPersonSummary(IntegrationTestCase):
 			flt(si_a.base_grand_total) + flt(si_b.base_grand_total),
 			places=2,
 		)
+		by_argument = get_sales_person_summary({**filters, "customers": []}, customers=[customer_a])
+		self.assertAlmostEqual(flt(by_argument["actual"]), flt(si_a.base_grand_total), places=2)
+		display_name = "AL NATHIR COMPUTER FOR IMPORT"
+		frappe.db.set_value("Sales Invoice", si_a.name, "customer_name", display_name)
+		by_name = get_sales_person_summary({**filters, "customers": [display_name]})
+		self.assertAlmostEqual(flt(by_name["actual"]), flt(si_a.base_grand_total), places=2)
 
 	def test_guest_cannot_call_without_permission(self):
 		frappe.set_user("Guest")
