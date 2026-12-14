@@ -30,6 +30,16 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(analysis_mod._parse_names(["A", "", " B "]), ["A", "B"])
 		self.assertEqual(analysis_mod._parse_names(123), [])
 
+	def test_parse_customers(self):
+		self.assertEqual(analysis_mod._parse_customers({}), [])
+		self.assertEqual(analysis_mod._parse_customers({"customers": ["C1", "C2"]}), ["C1", "C2"])
+		self.assertEqual(analysis_mod._parse_customers({"customer": "C1"}), ["C1"])
+		self.assertEqual(analysis_mod._parse_customers({"customers": "C1"}), ["C1"])
+		self.assertEqual(
+			analysis_mod._parse_customers({"customers": ["C1"], "customer": "C2"}),
+			["C1"],
+		)
+
 	def test_doctype_meta(self):
 		self.assertEqual(DOCTYPE_META["Sales Invoice"]["date_field"], "posting_date")
 		self.assertTrue(DOCTYPE_META["Sales Invoice"]["has_is_return"])
@@ -251,6 +261,34 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(values["months"], [8, 9])
 		self.assertEqual(values["weeks"], [1, 5])
 		self.assertEqual(values["sales_persons"], ["SP1"])
+
+	def test_base_conditions_customer_filter(self):
+		meta = DOCTYPE_META["Sales Invoice"]
+		conditions, values = analysis_mod._base_conditions(
+			"Sales Invoice",
+			"Co",
+			meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			customers=["CUST-1"],
+		)
+		joined = " ".join(conditions)
+		self.assertIn("doc.customer IN %(customers)s", joined)
+		self.assertEqual(values["customers"], ["CUST-1"])
+
+		unfiltered, unfiltered_values = analysis_mod._base_conditions(
+			"Sales Invoice",
+			"Co",
+			meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+		)
+		self.assertNotIn("doc.customer IN", " ".join(unfiltered))
+		self.assertNotIn("customers", unfiltered_values)
 
 	def test_payment_conditions(self):
 		meta = DOCTYPE_META["Sales Invoice"]
