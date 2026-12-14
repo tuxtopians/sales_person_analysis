@@ -66,6 +66,8 @@ Amount rules
   document's base_grand_total. Group by Item or Item Group, and any group
   once an item-group filter is on, uses inclusive_line_amount() so a
   document's lines still sum to its base_grand_total.
+- A customer filter (customers / customer) limits rows to those documents.
+  The desk page sets it when a customer row is clicked, then groups by Invoice.
 """
 
 from __future__ import annotations
@@ -188,6 +190,7 @@ def get_customer_wise_sales(filters=None):
 	# no mapped role cannot hide behind an empty filter combination.
 	sales_persons = enforce_sales_person_filter(_parse_names(filters.get("sales_persons")))
 	company = _get_company()
+	customers = _parse_customers(filters)
 
 	month_nums = resolve_months(filters.get("half"), filters.get("quarter"), filters.get("months"))
 	if month_nums is not None and not month_nums:
@@ -207,6 +210,7 @@ def get_customer_wise_sales(filters=None):
 		sales_persons,
 		status,
 		delivery_status,
+		customers,
 	)
 
 	if _uses_item_level(group_by, item_groups):
@@ -244,6 +248,7 @@ def get_customer_wise_sales(filters=None):
 		"status": status,
 		"delivery_status": delivery_status,
 		"group_by": group_by,
+		"customers": customers,
 		"rows": rows,
 		"grand_total": flt(grand_total),
 		"customer_count": cint(group_count),
@@ -382,6 +387,7 @@ def _empty_result(
 		"status": status,
 		"delivery_status": delivery_status,
 		"group_by": _validate_group_by(group_by),
+		"customers": [],
 		"rows": [],
 		"grand_total": 0.0,
 		"customer_count": 0,
@@ -913,6 +919,14 @@ def _parse_names(value) -> list[str]:
 	return [str(v).strip() for v in value if v and str(v).strip()]
 
 
+def _parse_customers(filters) -> list[str]:
+	"""customers list, or a single customer, from the request filters."""
+	customers = _parse_names(filters.get("customers"))
+	if customers:
+		return customers
+	return _parse_names(filters.get("customer"))
+
+
 def _base_conditions(
 	doctype,
 	company,
@@ -923,6 +937,7 @@ def _base_conditions(
 	sales_persons,
 	status=STATUS_ALL,
 	delivery_status=DELIVERY_ALL,
+	customers=None,
 ):
 	date_field = meta["date_field"]
 	status = _validate_status(status)
@@ -968,6 +983,10 @@ def _base_conditions(
 			"""
 		)
 		values["sales_persons"] = sales_persons
+
+	if customers:
+		conditions.append("doc.customer IN %(customers)s")
+		values["customers"] = customers
 
 	return conditions, values
 

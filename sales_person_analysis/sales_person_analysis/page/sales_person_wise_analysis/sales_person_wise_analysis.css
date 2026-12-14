@@ -288,6 +288,27 @@
 	background: var(--subtle-fg, #fafafa);
 }
 
+.spa-page table.spa-table tbody tr.spa-row-clickable {
+	cursor: pointer;
+}
+
+.spa-page table.spa-table tbody tr.spa-row-clickable:hover {
+	background: var(--primary-light, #e8f0fe);
+}
+
+.spa-page .spa-customer-filter {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	flex-wrap: wrap;
+}
+
+.spa-page .spa-customer-chip .spa-chip-x {
+	margin-left: 0.35rem;
+	font-weight: 600;
+	line-height: 1;
+}
+
 .spa-page .spa-table-footer {
 	display: flex;
 	align-items: center;

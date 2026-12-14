@@ -34,6 +34,8 @@ class SalesPersonWiseAnalysis {
 			months: [],
 			weeks: [],
 			item_groups: [],
+			customers: [],
+			customer_labels: {},
 			page: 1,
 			expand_sales_persons: false,
 			expand_weeks: false,
@@ -42,6 +44,7 @@ class SalesPersonWiseAnalysis {
 			tab: "dashboard",
 			dashboard_month: new Date().getMonth() + 1,
 		};
+		this._restore_group_by = null;
 		this.restore_head_filters();
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
@@ -317,6 +320,7 @@ class SalesPersonWiseAnalysis {
 						<div class="spa-table-title">
 							<span class="spa-analysis-title">${__("Customer Wise Sales")}</span>
 							<span class="spa-count-badge spa-count">0 ${__("customers")}</span>
+							<span class="spa-customer-filter"></span>
 						</div>
 						<div class="spa-table-header-actions">
 							<fieldset class="spa-group-by"></fieldset>
@@ -502,6 +506,7 @@ class SalesPersonWiseAnalysis {
 			const group_by = String($(e.currentTarget).val() || "");
 			if (!group_by || group_by === this.state.group_by) return;
 			this.state.group_by = group_by;
+			this._restore_group_by = null;
 			this.state.page = 1;
 			this.$root.find(".spa-analysis-title").text(this.group_title());
 			this.refresh();
@@ -523,6 +528,88 @@ class SalesPersonWiseAnalysis {
 			this.render_sales_persons();
 			this.schedule_refresh();
 		});
+
+		this.$root.on("click", "tr[data-customer]", (e) => {
+			if ($(e.target).closest("a, button").length) return;
+			const customer = String($(e.currentTarget).attr("data-customer") || "");
+			const customer_name = String($(e.currentTarget).attr("data-customer-name") || "");
+			this.filter_to_customer(customer, customer_name);
+		});
+
+		this.$root.on("keydown", "tr[data-customer]", (e) => {
+			if (e.key !== "Enter" && e.key !== " ") return;
+			if ($(e.target).closest("a, button").length) return;
+			e.preventDefault();
+			const customer = String($(e.currentTarget).attr("data-customer") || "");
+			const customer_name = String($(e.currentTarget).attr("data-customer-name") || "");
+			this.filter_to_customer(customer, customer_name);
+		});
+
+		this.$root.on("click", "[data-clear-customer]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			this.clear_customer_filter();
+		});
+	}
+
+	filter_to_customer(customer, customer_name) {
+		if (!customer) return;
+		const already =
+			this.state.customers.length === 1 &&
+			this.state.customers[0] === customer &&
+			this.state.group_by === "Invoice";
+		if (already) return;
+		this.state.customers = [customer];
+		this.state.customer_labels = {
+			...this.state.customer_labels,
+			[customer]: customer_name || customer,
+		};
+		if (this.state.group_by !== "Invoice") {
+			this._restore_group_by = this.state.group_by;
+			this.state.group_by = "Invoice";
+		}
+		if (this.state.tab !== "analysis") {
+			this.state.tab = "analysis";
+			this.render_tabs();
+		}
+		this.state.page = 1;
+		this.render_group_by();
+		this.render_customer_filter();
+		this.refresh();
+	}
+
+	clear_customer_filter() {
+		if (!this.state.customers.length) return;
+		this.state.customers = [];
+		if (this._restore_group_by) {
+			this.state.group_by = this._restore_group_by;
+			this._restore_group_by = null;
+		}
+		this.state.page = 1;
+		this.render_group_by();
+		this.render_customer_filter();
+		this.refresh();
+	}
+
+	render_customer_filter() {
+		const customers = this.state.customers || [];
+		const $slot = this.$root.find(".spa-customer-filter");
+		if (!customers.length) {
+			$slot.html("");
+			return;
+		}
+		const chips = customers
+			.map((id) => {
+				const label = frappe.utils.escape_html(this.state.customer_labels[id] || id);
+				const value = frappe.utils.escape_html(id);
+				return `<button type="button" class="spa-chip is-selected spa-customer-chip" data-clear-customer="${value}" title="${__(
+					"Clear customer filter"
+				)}">${label}<span class="spa-chip-x" aria-hidden="true">&times;</span></button>`;
+			})
+			.join("");
+		$slot.html(
+			`<span class="spa-filter-label">${__("Customer")}:</span>${chips}`
+		);
 	}
 
 	toggle_list(list, value) {
@@ -607,6 +694,7 @@ class SalesPersonWiseAnalysis {
 		this.render_weeks();
 		this.render_item_groups();
 		this.render_group_by();
+		this.render_customer_filter();
 	}
 
 	group_by_options() {
@@ -924,6 +1012,7 @@ class SalesPersonWiseAnalysis {
 			weeks: this.state.weeks.map((w) => cint(w)),
 			sales_persons: this.state.sales_persons.slice(),
 			item_groups: this.state.item_groups.slice(),
+			customers: (this.state.customers || []).slice(),
 			page: this.state.page,
 			page_size: this.page_size,
 			...extra,
@@ -1104,11 +1193,7 @@ class SalesPersonWiseAnalysis {
 			}
 			default: {
 				const customer_name = frappe.utils.escape_html(row.customer_name || row.customer || "");
-				return [
-					row.customer
-						? `<a href="/app/customer/${encodeURIComponent(row.customer)}">${customer_name}</a>`
-						: customer_name,
-				];
+				return [customer_name];
 			}
 		}
 	}
@@ -1822,6 +1907,7 @@ class SalesPersonWiseAnalysis {
 		const count = cint(this.data.customer_count);
 		this.$root.find(".spa-analysis-title").text(this.group_title());
 		this.$root.find(".spa-count").text(this.group_count_text(count));
+		this.render_customer_filter();
 		this.render_totals(currency);
 
 		const rows = this.data.rows || [];
@@ -1851,7 +1937,16 @@ class SalesPersonWiseAnalysis {
 						return `<td class="spa-col-amount">${html}</td>`;
 					})
 					.join("");
-				return `<tr>
+				const customer_id = row.customer || "";
+				const clickable = this.state.group_by === "Customer" && customer_id;
+				const attrs = clickable
+					? ` class="spa-row-clickable" tabindex="0" data-customer="${frappe.utils.escape_html(
+							customer_id
+					  )}" data-customer-name="${frappe.utils.escape_html(
+							row.customer_name || customer_id
+					  )}" title="${__("Show invoices for this customer")}"`
+					: "";
+				return `<tr${attrs}>
 					<td class="spa-col-num">${start + idx + 1}</td>
 					${cells}
 					${amounts}
@@ -1920,6 +2015,8 @@ class SalesPersonWiseAnalysis {
 			months: [],
 			weeks: [],
 			item_groups: [],
+			customers: [],
+			customer_labels: {},
 			page: 1,
 			expand_sales_persons: false,
 			expand_weeks: false,
@@ -1927,6 +2024,7 @@ class SalesPersonWiseAnalysis {
 			item_group_search: "",
 			dashboard_month: new Date().getMonth() + 1,
 		};
+		this._restore_group_by = null;
 		this.save_head_filters();
 		const loaded = await this.load_filter_options();
 		if (loaded !== false) this.refresh();

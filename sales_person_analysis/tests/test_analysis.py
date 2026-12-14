@@ -2032,3 +2032,72 @@ class TestAnalysisAPI(IntegrationTestCase):
 			flt(filtered["rows"][0]["amount"]), _expected_item_amount(si, item.name), places=2
 		)
 		self.assertLess(flt(filtered["rows"][0]["amount"]), flt(si.base_grand_total))
+
+	def test_customer_filter_limits_invoices(self):
+		item, _shared = self._require_setup()
+		customer_a = tu.ensure_customer("_SPA Drill A")
+		customer_b = tu.ensure_customer("_SPA Drill B")
+		sp = tu.ensure_sales_person("_SPA Cov Drill")
+		posting_date = today()
+		si_a1 = tu.make_si(
+			company_name=self.company,
+			customer=customer_a,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=100,
+			sales_persons=[sp],
+		)
+		si_a2 = tu.make_si(
+			company_name=self.company,
+			customer=customer_a,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=50,
+			sales_persons=[sp],
+		)
+		si_b = tu.make_si(
+			company_name=self.company,
+			customer=customer_b,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=200,
+			sales_persons=[sp],
+		)
+		for name in (si_a1.name, si_a2.name, si_b.name):
+			self.addCleanup(lambda n=name: tu.cancel_and_delete("Sales Invoice", n))
+
+		filters = {
+			"doctype": "Sales Invoice",
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+			"group_by": "Invoice",
+			"customers": [customer_a],
+		}
+		result = get_customer_wise_sales(filters)
+		self.assertEqual(result["group_by"], "Invoice")
+		self.assertEqual(result["customers"], [customer_a])
+		self.assertEqual(result["customer_count"], 2)
+		invoices = {row["invoice"] for row in result["rows"]}
+		self.assertEqual(invoices, {si_a1.name, si_a2.name})
+		self.assertTrue(all(row["customer"] == customer_a for row in result["rows"]))
+		self.assertAlmostEqual(
+			flt(result["grand_total"]),
+			flt(si_a1.base_grand_total) + flt(si_a2.base_grand_total),
+			places=2,
+		)
+
+		singular = dict(filters)
+		singular.pop("customers")
+		singular["customer"] = customer_a
+		from_singular = get_customer_wise_sales(singular)
+		self.assertEqual({row["invoice"] for row in from_singular["rows"]}, invoices)
+
+		unfiltered = get_customer_wise_sales({**filters, "customers": [], "group_by": "Customer"})
+		customers = {row["customer"] for row in unfiltered["rows"]}
+		self.assertIn(customer_a, customers)
+		self.assertIn(customer_b, customers)
