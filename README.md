@@ -51,7 +51,7 @@ Sales Order has no credit note. A return does not change the submitted order tot
 
 ## Team and person summary
 
-The page has three tabs, in order: **Dashboard**, **Analysis**, and **Month on Month**. Dashboard opens first and is the team and person tracker. **Analysis** is the customer / invoice / item table. **Month on Month** is people as rows and calendar months as columns, with a Total column. Sales Person, Year, and Period sit in the page head and apply on every tab. January compares with December of the previous year.
+The page has three tabs, in order: **Dashboard**, **Analysis**, and **Month on Month**. Dashboard opens first and is the team and person tracker. **Analysis** is the customer / invoice / item table. **Month on Month** is people as rows and calendar months as columns, with a Total column. Its Export button downloads that table as Excel. Sales Person, Year, and Period sit in the page head and apply on every tab. January compares with December of the previous year.
 
 Dashboard and Month on Month use the same achievement colours: green is 100% or more of target, amber is 70–99%, red is below 70%. When a period has no Sales Person target, the same bands use an even monthly pace (year sales ÷ 12) so the colours still show. Analysis colours negative totals red. Month on Month colours each person-month cell by actual vs that month’s target, or vs pace when the target is missing.
 

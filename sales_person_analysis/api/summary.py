@@ -4,6 +4,7 @@
 """Team and person target summary for Sales Person Wise Analysis.
 
 The desk page sends the same filters as the customer / invoice / item table.
+Month on Month export writes that same table to a short-named Excel file.
 
 Actuals
 -------
@@ -32,6 +33,7 @@ from frappe.utils import cint, flt, getdate
 from sales_person_analysis.api.analysis import (
 	DOCTYPE_META,
 	_base_conditions,
+	_export_filename,
 	_get_company,
 	_item_inclusive_amount_sql,
 	_item_tax_joins,
@@ -172,6 +174,110 @@ def get_sales_person_summary(filters=None, customers=None):
 		"people": people,
 		"months": months,
 	}
+
+
+@frappe.whitelist()
+def export_month_on_month(filters=None, customers=None):
+	"""Download the Month on Month table as Excel.
+
+	People are rows and months are columns, with the achievement percent beside
+	each amount, matching the desk table. A period with no people exports the
+	Sales, Target, Achievement, Change, and Change % rows instead.
+	"""
+	summary = get_sales_person_summary(filters, customers)
+
+	from frappe.utils.xlsxutils import make_xlsx
+
+	xlsx_file = make_xlsx(_month_on_month_rows(summary), _("Month on Month"))
+	frappe.response["filename"] = _export_filename("Month on Month", summary.get("year"))
+	frappe.response["filecontent"] = xlsx_file.getvalue()
+	frappe.response["type"] = "binary"
+
+
+def _month_value(mapping, month) -> float:
+	mapping = mapping or {}
+	if month in mapping:
+		return flt(mapping[month])
+	return flt(mapping.get(str(month)))
+
+
+def _pace(year_actual, year_target) -> float:
+	"""Even monthly pace used when a month has no target. Same rule as the page."""
+	if flt(year_target) > 0:
+		return flt(year_target) / 12
+	if flt(year_actual) > 0:
+		return flt(year_actual) / 12
+	return 0.0
+
+
+def _cell_pct(actual, target, pace):
+	if flt(target) > 0:
+		return flt(actual) * 100.0 / flt(target)
+	if flt(pace) > 0:
+		return flt(actual) * 100.0 / flt(pace)
+	return None
+
+
+def _month_on_month_rows(summary) -> list:
+	summary = summary or {}
+	months = list(summary.get("months") or [])
+	people = list(summary.get("people") or [])
+	labels = [row.get("label") or str(row.get("month")) for row in months]
+	if people:
+		return _people_month_rows(summary, months, people, labels)
+	return _metric_month_rows(summary, months, labels)
+
+
+def _people_month_rows(summary, months, people, labels) -> list:
+	headers = [_("Sales Person")]
+	for label in labels:
+		headers.append(label)
+		headers.append(f"{label} %")
+	headers.extend([_("Total"), _("Total %")])
+	rows = [headers]
+	for person in people:
+		pace = _pace(person.get("actual"), person.get("target"))
+		line = [person.get("sales_person") or ""]
+		for month in months:
+			actual = _month_value(person.get("by_month"), month.get("month"))
+			target = _month_value(person.get("target_by_month"), month.get("month"))
+			line.append(flt(actual))
+			line.append(_cell_pct(actual, target, pace))
+		line.append(flt(person.get("actual")))
+		line.append(person.get("achievement"))
+		rows.append(line)
+
+	team_pace = _pace(summary.get("actual"), summary.get("target"))
+	total = [_("Total")]
+	for month in months:
+		total.append(flt(month.get("actual")))
+		total.append(_cell_pct(month.get("actual"), month.get("target"), team_pace))
+	total.append(flt(summary.get("actual")))
+	total.append(summary.get("achievement"))
+	rows.append(total)
+	return rows
+
+
+def _metric_month_rows(summary, months, labels) -> list:
+	change_total = sum(flt(row.get("change")) for row in months)
+	previous_total = sum(flt(row.get("previous_actual")) for row in months)
+	change_percent_total = None if previous_total == 0 else change_total * 100.0 / previous_total
+	pace = _pace(summary.get("actual"), summary.get("target"))
+	metrics = [
+		(_("Sales"), lambda row: flt(row.get("actual")), flt(summary.get("actual"))),
+		(_("Target"), lambda row: flt(row.get("target")), flt(summary.get("target"))),
+		(
+			_("Achievement"),
+			lambda row: _cell_pct(row.get("actual"), row.get("target"), pace),
+			_cell_pct(summary.get("actual"), summary.get("target"), 0),
+		),
+		(_("Change"), lambda row: flt(row.get("change")), flt(change_total)),
+		(_("Change %"), lambda row: row.get("change_percent"), change_percent_total),
+	]
+	rows = [[""] + labels + [_("Total")]]
+	for label, cell, total in metrics:
+		rows.append([label, *[cell(row) for row in months], total])
+	return rows
 
 
 def _empty_summary(company, doctype, status, delivery_status, year):

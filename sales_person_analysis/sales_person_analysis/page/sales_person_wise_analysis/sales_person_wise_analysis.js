@@ -353,6 +353,7 @@ class SalesPersonWiseAnalysis {
 		`);
 
 		this.$root.find(".spa-export-btn").on("click", () => this.export_csv());
+		this.$root.on("click", ".spa-mom-export-btn", () => this.export_month_on_month());
 		this.bind_filter_events();
 		this.render_group_by();
 		this.render_filters();
@@ -1983,7 +1984,12 @@ class SalesPersonWiseAnalysis {
 		this.$root.find(".spa-mom-section").html(`
 			${this.achievement_legend()}
 			<div class="spa-dash-block spa-mom-card">
-				<div class="spa-dash-heading">${frappe.utils.escape_html(title)}</div>
+				<div class="spa-mom-toolbar">
+					<div class="spa-dash-heading">${frappe.utils.escape_html(title)}</div>
+					<button type="button" class="btn btn-default btn-sm spa-mom-export-btn">
+						<span class="octicon octicon-desktop-download"></span> ${__("Export")}
+					</button>
+				</div>
 				<div class="spa-table-wrap">
 					<table class="spa-table table spa-mom-table">
 						<thead>
@@ -2198,6 +2204,14 @@ class SalesPersonWiseAnalysis {
 		this.save_head_filters();
 		const loaded = await this.load_filter_options();
 		if (loaded !== false) this.refresh();
+	}
+
+	export_month_on_month() {
+		const filters = this.get_filters();
+		open_url_post("/api/method/sales_person_analysis.api.summary.export_month_on_month", {
+			filters: JSON.stringify(filters),
+			customers: JSON.stringify(filters.customers || []),
+		});
 	}
 
 	export_csv() {
