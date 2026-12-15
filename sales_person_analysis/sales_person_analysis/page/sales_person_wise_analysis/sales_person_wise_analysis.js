@@ -314,7 +314,6 @@ class SalesPersonWiseAnalysis {
 					<div class="spa-filter-row spa-week-row"></div>
 					<div class="spa-filter-row spa-item-group-row"></div>
 				</div>
-				<div class="spa-analysis-kpis"></div>
 				<div class="spa-table-section">
 					<div class="spa-table-header">
 						<div class="spa-table-title">
@@ -1080,7 +1079,6 @@ class SalesPersonWiseAnalysis {
 			this.render_table();
 			this.render_summary();
 			this.render_month_on_month();
-			this.$root.find(".spa-analysis-kpis").html(this.analysis_kpis());
 			this.save_head_filters();
 		} catch (err) {
 			if (request_id !== this.request_id) return;
@@ -1088,7 +1086,6 @@ class SalesPersonWiseAnalysis {
 			const text = server_message(err, __("Could not load sales data. Please try again."));
 			const error = `<div class="spa-error">${frappe.utils.escape_html(text)}</div>`;
 			this.$root.find(".spa-table-body").html(error);
-			this.$root.find(".spa-analysis-kpis").html(error);
 			this.$root.find(".spa-summary-section").html(error);
 			this.$root.find(".spa-mom-section").html(error);
 		} finally {
@@ -1104,7 +1101,6 @@ class SalesPersonWiseAnalysis {
 	render_loading() {
 		const loading = `<div class="spa-loading">${__("Loading...")}</div>`;
 		this.$root.find(".spa-table-body").html(loading);
-		this.$root.find(".spa-analysis-kpis").html(loading);
 		this.$root.find(".spa-summary-section").html(loading);
 		this.$root.find(".spa-mom-section").html(loading);
 	}
@@ -1115,36 +1111,6 @@ class SalesPersonWiseAnalysis {
 			<span class="spa-pill spa-band-amber">${__("Amber")} 70–99%</span>
 			<span class="spa-pill spa-band-red">${__("Red")} &lt; 70%</span>
 		</div>`;
-	}
-
-	analysis_kpis() {
-		const currency = this.summary.currency || this.data.currency || this.options.currency || "";
-		const pace =
-			cint(this.state.dashboard_month) || (this.state.months && this.state.months.length === 1)
-				? this.dashboard_month_pace()
-				: 0;
-		const pct = achievement_pct(this.summary.actual, this.summary.target, pace);
-		const tone = band_class(pct);
-		const width = pct == null ? 0 : Math.min(100, Math.max(0, flt(pct)));
-		return `
-			${this.achievement_legend()}
-			<div class="spa-kpi-grid">
-				<div class="spa-kpi">
-					<div class="spa-kpi-label">${__("Target")}</div>
-					<div class="spa-kpi-value">${format_short_html(this.summary.target, currency)}</div>
-				</div>
-				<div class="spa-kpi ${tone}"${band_style(tone)}>
-					<div class="spa-kpi-label">${__("Achieved")}</div>
-					<div class="spa-kpi-value">${format_short_html(this.summary.actual, currency)}</div>
-					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(tone, width)}</div>
-				</div>
-				<div class="spa-kpi ${tone}"${band_style(tone)}>
-					<div class="spa-kpi-label">${__("Achievement %")}</div>
-					<div class="spa-kpi-value">${format_percent(pct)}</div>
-					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(tone, width)}</div>
-				</div>
-			</div>
-		`;
 	}
 
 	heat_amount_cell(actual, pct, currency) {
