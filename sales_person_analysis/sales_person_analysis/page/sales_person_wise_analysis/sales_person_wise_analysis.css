@@ -291,7 +291,9 @@
 .spa-page table.spa-table tbody tr.spa-row-clickable,
 .spa-page [data-customer],
 .spa-page [data-document],
-.spa-page [data-filter-document] {
+.spa-page [data-filter-document],
+.spa-page [data-item-group-row],
+.spa-page [data-filter-item-group] {
 	cursor: pointer;
 }
 
