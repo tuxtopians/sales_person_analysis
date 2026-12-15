@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+from io import BytesIO
+
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_months, cint, flt, getdate, today
+from openpyxl import load_workbook
 
 from sales_person_analysis.api.analysis import get_customer_wise_sales
-from sales_person_analysis.api.summary import get_sales_person_summary
+from sales_person_analysis.api.summary import export_month_on_month, get_sales_person_summary
+from sales_person_analysis.constants import MAX_EXPORT_FILENAME
 from sales_person_analysis.tests import utils as tu
 
 
@@ -310,6 +314,59 @@ class TestSalesPersonSummary(IntegrationTestCase):
 		frappe.db.set_value("Sales Invoice", si_a.name, "customer_name", display_name)
 		by_name = get_sales_person_summary({**filters, "customers": [display_name]})
 		self.assertAlmostEqual(flt(by_name["actual"]), flt(si_a.base_grand_total), places=2)
+
+	def test_month_on_month_excel_matches_person_months(self):
+		item, customer = self._require_setup()
+		person = tu.ensure_sales_person("_SPA MoM Export")
+		this_year = getdate().year
+		january = f"{this_year}-01-15"
+		february = f"{this_year}-02-15"
+		_ensure_fiscal_year(january)
+		_ensure_fiscal_year(february)
+		jan_si = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=january,
+			qty=1,
+			rate=80,
+			sales_persons=[person],
+		)
+		feb_si = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=february,
+			qty=1,
+			rate=120,
+			sales_persons=[person],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", jan_si.name))
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", feb_si.name))
+		filters = self._filters(year=this_year, sales_persons=[person], months=["Jan", "Feb"])
+		export_month_on_month(filters)
+		filename = frappe.response["filename"]
+		self.assertEqual(filename, f"SPA_Month_on_Month_{this_year}.xlsx")
+		self.assertLessEqual(len(filename), MAX_EXPORT_FILENAME)
+		content = frappe.response["filecontent"]
+		self.assertTrue(isinstance(content, bytes | bytearray) and content[:2] == b"PK")
+		sheet = load_workbook(BytesIO(content)).active
+		headers = [sheet.cell(1, col).value for col in range(1, sheet.max_column + 1)]
+		self.assertEqual(headers[0], "Sales Person")
+		self.assertIn("Jan", headers)
+		self.assertIn("Feb", headers)
+		self.assertEqual(headers[-2], "Total")
+		self.assertEqual(sheet.cell(2, 1).value, person)
+		jan_col = headers.index("Jan") + 1
+		feb_col = headers.index("Feb") + 1
+		self.assertAlmostEqual(flt(sheet.cell(2, jan_col).value), flt(jan_si.base_grand_total), places=2)
+		self.assertAlmostEqual(flt(sheet.cell(2, feb_col).value), flt(feb_si.base_grand_total), places=2)
+		self.assertAlmostEqual(
+			flt(sheet.cell(2, len(headers) - 1).value),
+			flt(jan_si.base_grand_total) + flt(feb_si.base_grand_total),
+			places=2,
+		)
+		self.assertEqual(sheet.cell(3, 1).value, "Total")
 
 	def test_guest_cannot_call_without_permission(self):
 		frappe.set_user("Guest")
