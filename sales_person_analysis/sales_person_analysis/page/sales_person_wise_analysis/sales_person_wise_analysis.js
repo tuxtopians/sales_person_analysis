@@ -45,8 +45,10 @@ class SalesPersonWiseAnalysis {
 			tab: "dashboard",
 			dashboard_month: new Date().getMonth() + 1,
 		};
-		this._restore_group_by = null;
 		this.restore_head_filters();
+		this._restore_group_by = null;
+		this._drilled_item_group = null;
+		this._restore_item_groups = null;
 
 		this.restriction = { restricted: false, read_only: false, scope: "see_all" };
 		this._syncing_header = false;
@@ -366,6 +368,7 @@ class SalesPersonWiseAnalysis {
 			if (doctype === this.state.doctype) return;
 			this.state.doctype = doctype;
 			this.state.documents = [];
+			this.reset_item_group_drill();
 			this.state.page = 1;
 			this.load_filter_options().then(() => this.schedule_refresh());
 		});
@@ -476,6 +479,8 @@ class SalesPersonWiseAnalysis {
 
 		this.$root.on("click", "[data-item-group]", (e) => {
 			const name = String($(e.currentTarget).data("item-group"));
+			this._drilled_item_group = null;
+			this._restore_item_groups = null;
 			if (name === "__all__") {
 				this.state.item_groups = [];
 			} else {
@@ -483,6 +488,7 @@ class SalesPersonWiseAnalysis {
 			}
 			this.state.page = 1;
 			this.render_item_groups();
+			this.render_customer_filter();
 			this.schedule_refresh();
 		});
 
@@ -586,6 +592,33 @@ class SalesPersonWiseAnalysis {
 			e.stopPropagation();
 			this.clear_document_filter();
 		});
+
+		this.$root.on("click", "[data-filter-item-group]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const name = String($(e.currentTarget).attr("data-filter-item-group") || "");
+			this.filter_to_item_group(name);
+		});
+
+		this.$root.on("click", "tr[data-item-group-row]", (e) => {
+			if ($(e.target).closest("a, button").length) return;
+			const name = String($(e.currentTarget).attr("data-item-group-row") || "");
+			this.filter_to_item_group(name);
+		});
+
+		this.$root.on("keydown", "tr[data-item-group-row]", (e) => {
+			if (e.key !== "Enter" && e.key !== " ") return;
+			if ($(e.target).closest("a, button").length) return;
+			e.preventDefault();
+			const name = String($(e.currentTarget).attr("data-item-group-row") || "");
+			this.filter_to_item_group(name);
+		});
+
+		this.$root.on("click", "[data-clear-item-group]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			this.clear_item_group_drill();
+		});
 	}
 
 	filter_to_customer(customer, customer_name) {
@@ -599,6 +632,7 @@ class SalesPersonWiseAnalysis {
 		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.customers = [customer];
 		this.state.documents = [];
+		this.reset_item_group_drill();
 		this.state.customer_labels = {
 			...this.state.customer_labels,
 			[customer]: customer_name || customer,
@@ -613,6 +647,7 @@ class SalesPersonWiseAnalysis {
 		}
 		this.state.page = 1;
 		this.render_group_by();
+		this.render_item_groups();
 		this.render_customer_filter();
 		this.refresh();
 	}
@@ -625,6 +660,7 @@ class SalesPersonWiseAnalysis {
 		if (already) return;
 		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.documents = [name];
+		this.reset_item_group_drill();
 		if (this.state.group_by !== "Item Group") {
 			this.state.group_by = "Item Group";
 		}
@@ -634,17 +670,69 @@ class SalesPersonWiseAnalysis {
 		}
 		this.state.page = 1;
 		this.render_group_by();
+		this.render_item_groups();
 		this.render_customer_filter();
 		this.refresh();
 	}
 
+	filter_to_item_group(name) {
+		if (!name || !(this.state.documents || []).length) return;
+		const selected = this.state.item_groups || [];
+		const already =
+			this._drilled_item_group === name &&
+			this.state.group_by === "Item" &&
+			selected.length === 1 &&
+			selected[0] === name;
+		if (already) return;
+		this.filter_generation = (this.filter_generation || 0) + 1;
+		if (!this._drilled_item_group) {
+			this._restore_item_groups = selected.slice();
+		}
+		this._drilled_item_group = name;
+		this.state.item_groups = [name];
+		this.state.group_by = "Item";
+		if (this.state.tab !== "analysis") {
+			this.state.tab = "analysis";
+			this.render_tabs();
+		}
+		this.state.page = 1;
+		this.render_group_by();
+		this.render_item_groups();
+		this.render_customer_filter();
+		this.refresh();
+	}
+
+	clear_item_group_drill() {
+		if (!this._drilled_item_group) return;
+		this.filter_generation = (this.filter_generation || 0) + 1;
+		this.state.item_groups = (this._restore_item_groups || []).slice();
+		this._restore_item_groups = null;
+		this._drilled_item_group = null;
+		this.state.group_by = "Item Group";
+		this.state.page = 1;
+		this.render_group_by();
+		this.render_item_groups();
+		this.render_customer_filter();
+		this.refresh();
+	}
+
+	reset_item_group_drill() {
+		if (this._drilled_item_group) {
+			this.state.item_groups = (this._restore_item_groups || []).slice();
+		}
+		this._drilled_item_group = null;
+		this._restore_item_groups = null;
+	}
+
 	clear_document_filter() {
-		if (!(this.state.documents || []).length) return;
+		if (!(this.state.documents || []).length && !this._drilled_item_group) return;
 		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.documents = [];
+		this.reset_item_group_drill();
 		this.state.group_by = "Invoice";
 		this.state.page = 1;
 		this.render_group_by();
+		this.render_item_groups();
 		this.render_customer_filter();
 		this.refresh();
 	}
@@ -654,12 +742,14 @@ class SalesPersonWiseAnalysis {
 		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.customers = [];
 		this.state.documents = [];
+		this.reset_item_group_drill();
 		if (this._restore_group_by) {
 			this.state.group_by = this._restore_group_by;
 			this._restore_group_by = null;
 		}
 		this.state.page = 1;
 		this.render_group_by();
+		this.render_item_groups();
 		this.render_customer_filter();
 		this.refresh();
 	}
@@ -671,8 +761,9 @@ class SalesPersonWiseAnalysis {
 	render_customer_filter() {
 		const customers = this.state.customers || [];
 		const documents = this.state.documents || [];
+		const drilled_group = this._drilled_item_group || "";
 		const $slot = this.$root.find(".spa-customer-filter");
-		if (!customers.length && !documents.length) {
+		if (!customers.length && !documents.length && !drilled_group) {
 			$slot.html("");
 			return;
 		}
@@ -700,6 +791,14 @@ class SalesPersonWiseAnalysis {
 		if (document_chips) {
 			parts.push(
 				`<span class="spa-filter-label">${this.document_filter_label()}:</span>${document_chips}`
+			);
+		}
+		if (drilled_group) {
+			const value = frappe.utils.escape_html(drilled_group);
+			parts.push(
+				`<span class="spa-filter-label">${__("Item Group")}:</span><button type="button" class="spa-chip is-selected spa-customer-chip" data-clear-item-group="${value}" title="${__(
+					"Clear item group filter"
+				)}">${value}<span class="spa-chip-x" aria-hidden="true">&times;</span></button>`
 			);
 		}
 		$slot.html(parts.join(""));
@@ -1271,10 +1370,13 @@ class SalesPersonWiseAnalysis {
 			case "Item Group": {
 				const group_id = row.item_group || "";
 				const name = frappe.utils.escape_html(group_id);
+				const drill = (this.state.documents || []).length > 0 && group_id;
 				return [
-					group_id
-						? `<a href="/app/item-group/${encodeURIComponent(group_id)}">${name}</a>`
-						: name,
+					drill
+						? `<a href="#" class="spa-item-group-link" data-filter-item-group="${name}">${name}</a>`
+						: group_id
+							? `<a href="/app/item-group/${encodeURIComponent(group_id)}">${name}</a>`
+							: name,
 				];
 			}
 			default: {
@@ -2099,6 +2201,11 @@ class SalesPersonWiseAnalysis {
 					this.state.group_by === "Invoice" &&
 					(this.state.customers || []).length > 0 &&
 					document_id;
+				const item_group_id = row.item_group || "";
+				const clickable_item_group =
+					this.state.group_by === "Item Group" &&
+					(this.state.documents || []).length > 0 &&
+					item_group_id;
 				const order_title =
 					this.state.doctype === "Sales Order"
 						? __("Show item groups for this order")
@@ -2113,7 +2220,11 @@ class SalesPersonWiseAnalysis {
 						? ` class="spa-row-clickable" tabindex="0" data-document="${frappe.utils.escape_html(
 								document_id
 						  )}" title="${order_title}"`
-						: "";
+						: clickable_item_group
+							? ` class="spa-row-clickable" tabindex="0" data-item-group-row="${frappe.utils.escape_html(
+									item_group_id
+							  )}" title="${__("Show items in this item group")}"`
+							: "";
 				return `<tr${attrs}>
 					<td class="spa-col-num">${start + idx + 1}</td>
 					${cells}
@@ -2195,6 +2306,8 @@ class SalesPersonWiseAnalysis {
 			dashboard_month: new Date().getMonth() + 1,
 		};
 		this._restore_group_by = null;
+		this._drilled_item_group = null;
+		this._restore_item_groups = null;
 		this.save_head_filters();
 		const loaded = await this.load_filter_options();
 		if (loaded !== false) this.refresh();

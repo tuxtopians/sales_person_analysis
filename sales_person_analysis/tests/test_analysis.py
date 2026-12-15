@@ -2171,6 +2171,21 @@ class TestAnalysisAPI(IntegrationTestCase):
 		if other:
 			self.assertIn(other.item_group, groups)
 		self.assertAlmostEqual(flt(result["grand_total"]), flt(si_clicked.base_grand_total), places=2)
+
+		chosen_items = get_customer_wise_sales(
+			{**filters, "group_by": "Item", "item_groups": [item.item_group]}
+		)
+		self.assertEqual(chosen_items["group_by"], "Item")
+		self.assertEqual(chosen_items["documents"], [si_clicked.name])
+		self.assertEqual({row["item"] for row in chosen_items["rows"]}, {item.name})
+		self.assertAlmostEqual(
+			flt(chosen_items["grand_total"]),
+			_expected_item_amount(si_clicked, item.name),
+			places=2,
+		)
+		if other:
+			self.assertNotIn(other.name, {row["item"] for row in chosen_items["rows"]})
+			self.assertLess(flt(chosen_items["grand_total"]), flt(si_clicked.base_grand_total))
 		self.assertNotAlmostEqual(
 			flt(result["grand_total"]),
 			flt(si_clicked.base_grand_total) + flt(si_other.base_grand_total),

@@ -70,7 +70,9 @@ Amount rules
   The desk page sets it when a customer row is clicked, then groups by Invoice.
 - A document filter (documents / invoices / orders) limits rows to those
   Sales Invoices or Sales Orders. The desk page sets it when an order line
-  of a filtered customer is clicked, then groups by Item Group.
+  of a filtered customer is clicked, then groups by Item Group. Clicking one
+  of those item groups keeps the document and the chosen item group, and
+  groups by Item.
 """
 
 from __future__ import annotations
