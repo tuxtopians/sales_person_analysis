@@ -36,6 +36,7 @@ class SalesPersonWiseAnalysis {
 			item_groups: [],
 			customers: [],
 			customer_labels: {},
+			documents: [],
 			page: 1,
 			expand_sales_persons: false,
 			expand_weeks: false,
@@ -364,6 +365,7 @@ class SalesPersonWiseAnalysis {
 			const doctype = $(e.currentTarget).data("doctype");
 			if (doctype === this.state.doctype) return;
 			this.state.doctype = doctype;
+			this.state.documents = [];
 			this.state.page = 1;
 			this.load_filter_options().then(() => this.schedule_refresh());
 		});
@@ -557,6 +559,33 @@ class SalesPersonWiseAnalysis {
 			e.stopPropagation();
 			this.clear_customer_filter();
 		});
+
+		this.$root.on("click", "[data-filter-document]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const name = String($(e.currentTarget).attr("data-filter-document") || "");
+			this.filter_to_document(name);
+		});
+
+		this.$root.on("click", "tr[data-document]", (e) => {
+			if ($(e.target).closest("a, button").length) return;
+			const name = String($(e.currentTarget).attr("data-document") || "");
+			this.filter_to_document(name);
+		});
+
+		this.$root.on("keydown", "tr[data-document]", (e) => {
+			if (e.key !== "Enter" && e.key !== " ") return;
+			if ($(e.target).closest("a, button").length) return;
+			e.preventDefault();
+			const name = String($(e.currentTarget).attr("data-document") || "");
+			this.filter_to_document(name);
+		});
+
+		this.$root.on("click", "[data-clear-document]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			this.clear_document_filter();
+		});
 	}
 
 	filter_to_customer(customer, customer_name) {
@@ -564,10 +593,12 @@ class SalesPersonWiseAnalysis {
 		const already =
 			this.state.customers.length === 1 &&
 			this.state.customers[0] === customer &&
-			this.state.group_by === "Invoice";
+			this.state.group_by === "Invoice" &&
+			!(this.state.documents || []).length;
 		if (already) return;
 		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.customers = [customer];
+		this.state.documents = [];
 		this.state.customer_labels = {
 			...this.state.customer_labels,
 			[customer]: customer_name || customer,
@@ -586,10 +617,43 @@ class SalesPersonWiseAnalysis {
 		this.refresh();
 	}
 
+	filter_to_document(name) {
+		if (!name) return;
+		const documents = this.state.documents || [];
+		const already =
+			documents.length === 1 && documents[0] === name && this.state.group_by === "Item Group";
+		if (already) return;
+		this.filter_generation = (this.filter_generation || 0) + 1;
+		this.state.documents = [name];
+		if (this.state.group_by !== "Item Group") {
+			this.state.group_by = "Item Group";
+		}
+		if (this.state.tab !== "analysis") {
+			this.state.tab = "analysis";
+			this.render_tabs();
+		}
+		this.state.page = 1;
+		this.render_group_by();
+		this.render_customer_filter();
+		this.refresh();
+	}
+
+	clear_document_filter() {
+		if (!(this.state.documents || []).length) return;
+		this.filter_generation = (this.filter_generation || 0) + 1;
+		this.state.documents = [];
+		this.state.group_by = "Invoice";
+		this.state.page = 1;
+		this.render_group_by();
+		this.render_customer_filter();
+		this.refresh();
+	}
+
 	clear_customer_filter() {
-		if (!this.state.customers.length) return;
+		if (!this.state.customers.length && !(this.state.documents || []).length) return;
 		this.filter_generation = (this.filter_generation || 0) + 1;
 		this.state.customers = [];
+		this.state.documents = [];
 		if (this._restore_group_by) {
 			this.state.group_by = this._restore_group_by;
 			this._restore_group_by = null;
@@ -600,10 +664,15 @@ class SalesPersonWiseAnalysis {
 		this.refresh();
 	}
 
+	document_filter_label() {
+		return this.state.doctype === "Sales Order" ? __("Order") : __("Invoice");
+	}
+
 	render_customer_filter() {
 		const customers = this.state.customers || [];
+		const documents = this.state.documents || [];
 		const $slot = this.$root.find(".spa-customer-filter");
-		if (!customers.length) {
+		if (!customers.length && !documents.length) {
 			$slot.html("");
 			return;
 		}
@@ -616,9 +685,24 @@ class SalesPersonWiseAnalysis {
 				)}">${label}<span class="spa-chip-x" aria-hidden="true">&times;</span></button>`;
 			})
 			.join("");
-		$slot.html(
-			`<span class="spa-filter-label">${__("Customer")}:</span>${chips}`
-		);
+		const document_chips = documents
+			.map((id) => {
+				const value = frappe.utils.escape_html(id);
+				return `<button type="button" class="spa-chip is-selected spa-customer-chip" data-clear-document="${value}" title="${__(
+					"Clear order filter"
+				)}">${value}<span class="spa-chip-x" aria-hidden="true">&times;</span></button>`;
+			})
+			.join("");
+		const parts = [];
+		if (chips) {
+			parts.push(`<span class="spa-filter-label">${__("Customer")}:</span>${chips}`);
+		}
+		if (document_chips) {
+			parts.push(
+				`<span class="spa-filter-label">${this.document_filter_label()}:</span>${document_chips}`
+			);
+		}
+		$slot.html(parts.join(""));
 	}
 
 	toggle_list(list, value) {
@@ -1025,6 +1109,7 @@ class SalesPersonWiseAnalysis {
 			customer_names: (this.state.customers || []).map(
 				(id) => (this.state.customer_labels || {})[id] || id
 			),
+			documents: (this.state.documents || []).slice(),
 			page: this.state.page,
 			page_size: this.page_size,
 			...extra,
@@ -1045,6 +1130,7 @@ class SalesPersonWiseAnalysis {
 		try {
 			const filters = this.get_filters();
 			const requested_customers = (filters.customers || []).slice();
+			const requested_documents = (filters.documents || []).slice();
 			const dashboard_filters = {
 				...filters,
 				dashboard_month: this.state.dashboard_month,
@@ -1067,7 +1153,8 @@ class SalesPersonWiseAnalysis {
 			if (request_id !== this.request_id) return;
 			if (
 				filter_generation !== (this.filter_generation || 0) ||
-				!this.same_customers(requested_customers, this.state.customers)
+				!this.same_customers(requested_customers, this.state.customers) ||
+				!this.same_customers(requested_documents, this.state.documents)
 			) {
 				this.pending_refresh = true;
 				return;
@@ -1159,9 +1246,12 @@ class SalesPersonWiseAnalysis {
 				const invoice_id = row.invoice || row.name || "";
 				const invoice = frappe.utils.escape_html(invoice_id);
 				const customer_name = frappe.utils.escape_html(row.customer_name || row.customer || "");
-				const invoice_cell = invoice_id
-					? `<a href="/app/${route}/${encodeURIComponent(invoice_id)}">${invoice}</a>`
-					: invoice;
+				const drill = (this.state.customers || []).length > 0 && invoice_id;
+				const invoice_cell = !invoice_id
+					? invoice
+					: drill
+						? `<a href="#" class="spa-document-link" data-filter-document="${invoice}">${invoice}</a>`
+						: `<a href="/app/${route}/${encodeURIComponent(invoice_id)}">${invoice}</a>`;
 				const customer_cell = row.customer
 					? `<a href="/app/customer/${encodeURIComponent(row.customer)}" class="spa-customer-link" data-filter-customer="${frappe.utils.escape_html(
 							row.customer
@@ -2003,14 +2093,27 @@ class SalesPersonWiseAnalysis {
 					})
 					.join("");
 				const customer_id = row.customer || "";
-				const clickable = this.state.group_by === "Customer" && customer_id;
-				const attrs = clickable
+				const document_id = row.invoice || row.name || "";
+				const clickable_customer = this.state.group_by === "Customer" && customer_id;
+				const clickable_document =
+					this.state.group_by === "Invoice" &&
+					(this.state.customers || []).length > 0 &&
+					document_id;
+				const order_title =
+					this.state.doctype === "Sales Order"
+						? __("Show item groups for this order")
+						: __("Show item groups for this invoice");
+				const attrs = clickable_customer
 					? ` class="spa-row-clickable" tabindex="0" data-customer="${frappe.utils.escape_html(
 							customer_id
 					  )}" data-customer-name="${frappe.utils.escape_html(
 							row.customer_name || customer_id
 					  )}" title="${__("Show invoices for this customer")}"`
-					: "";
+					: clickable_document
+						? ` class="spa-row-clickable" tabindex="0" data-document="${frappe.utils.escape_html(
+								document_id
+						  )}" title="${order_title}"`
+						: "";
 				return `<tr${attrs}>
 					<td class="spa-col-num">${start + idx + 1}</td>
 					${cells}
@@ -2083,6 +2186,7 @@ class SalesPersonWiseAnalysis {
 			item_groups: [],
 			customers: [],
 			customer_labels: {},
+			documents: [],
 			page: 1,
 			expand_sales_persons: false,
 			expand_weeks: false,

@@ -68,6 +68,9 @@ Amount rules
   document's lines still sum to its base_grand_total.
 - A customer filter (customers / customer) limits rows to those documents.
   The desk page sets it when a customer row is clicked, then groups by Invoice.
+- A document filter (documents / invoices / orders) limits rows to those
+  Sales Invoices or Sales Orders. The desk page sets it when an order line
+  of a filtered customer is clicked, then groups by Item Group.
 """
 
 from __future__ import annotations
@@ -191,10 +194,14 @@ def get_customer_wise_sales(filters=None, customers=None):
 	sales_persons = enforce_sales_person_filter(_parse_names(filters.get("sales_persons")))
 	company = _get_company()
 	customers = _parse_customers(filters, customers)
+	documents = _parse_documents(filters)
 
 	month_nums = resolve_months(filters.get("half"), filters.get("quarter"), filters.get("months"))
 	if month_nums is not None and not month_nums:
-		return _empty_result(company, doctype, page, page_size, status, delivery_status, group_by)
+		empty = _empty_result(company, doctype, page, page_size, status, delivery_status, group_by)
+		empty["customers"] = customers
+		empty["documents"] = documents
+		return empty
 
 	weeks = parse_week_list(filters.get("weeks"))
 	item_groups = _parse_names(filters.get("item_groups"))
@@ -211,6 +218,7 @@ def get_customer_wise_sales(filters=None, customers=None):
 		status,
 		delivery_status,
 		customers,
+		documents,
 	)
 
 	if _uses_item_level(group_by, item_groups):
@@ -253,6 +261,7 @@ def get_customer_wise_sales(filters=None, customers=None):
 		"delivery_status": delivery_status,
 		"group_by": group_by,
 		"customers": customers,
+		"documents": documents,
 		"rows": rows,
 		"grand_total": flt(grand_total),
 		"customer_count": cint(group_count),
@@ -392,6 +401,7 @@ def _empty_result(
 		"delivery_status": delivery_status,
 		"group_by": _validate_group_by(group_by),
 		"customers": [],
+		"documents": [],
 		"rows": [],
 		"grand_total": 0.0,
 		"customer_count": 0,
@@ -957,6 +967,23 @@ def _parse_customers(filters, customers=None) -> list[str]:
 	return parsed
 
 
+def _parse_documents(filters) -> list[str]:
+	"""Sales Invoice or Sales Order names from the request filters.
+
+	The desk sends the clicked order when a filtered customer's order line is
+	opened. invoices and orders are the same list under either document type.
+	"""
+	filters = filters or {}
+	parsed = _customer_values(filters.get("documents"))
+	if not parsed:
+		parsed = _customer_values(filters.get("invoices"))
+	if not parsed:
+		parsed = _customer_values(filters.get("orders"))
+	if not parsed:
+		parsed = _customer_values(filters.get("invoice") or filters.get("order"))
+	return parsed
+
+
 def _base_conditions(
 	doctype,
 	company,
@@ -968,6 +995,7 @@ def _base_conditions(
 	status=STATUS_ALL,
 	delivery_status=DELIVERY_ALL,
 	customers=None,
+	documents=None,
 ):
 	date_field = meta["date_field"]
 	status = _validate_status(status)
@@ -1021,6 +1049,10 @@ def _base_conditions(
 			"(doc.customer IN %(customers)s OR IFNULL(doc.customer_name, '') IN %(customers)s)"
 		)
 		values["customers"] = customers
+
+	if documents:
+		conditions.append("doc.name IN %(documents)s")
+		values["documents"] = documents
 
 	return conditions, values
 
