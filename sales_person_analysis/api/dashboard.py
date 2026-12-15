@@ -27,6 +27,7 @@ from sales_person_analysis.api.analysis import (
 	_item_inclusive_amount_sql,
 	_item_tax_joins,
 	_parent_amount_sql,
+	_parse_customers,
 	_parse_names,
 	_validate_delivery_status,
 	_validate_doctype,
@@ -58,7 +59,7 @@ CROSS_SELL_MAX_GROUPS = 3
 
 
 @frappe.whitelist()
-def get_sales_person_dashboard(filters=None):
+def get_sales_person_dashboard(filters=None, customers=None):
 	"""Period KPIs, mix, customers, focus, and year heatmap inputs."""
 	filters = frappe._dict(frappe.parse_json(filters) if isinstance(filters, str) else (filters or {}))
 	filters.pop("allowed_sales_persons", None)
@@ -79,6 +80,7 @@ def get_sales_person_dashboard(filters=None):
 	company = _get_company()
 	meta = DOCTYPE_META[doctype]
 	item_groups = _parse_names(filters.get("item_groups"))
+	customers_filter = _parse_customers(filters, customers)
 	period_months = [dashboard_month] if dashboard_month else list(ALL_MONTHS)
 	year_months = list(ALL_MONTHS)
 
@@ -92,6 +94,7 @@ def get_sales_person_dashboard(filters=None):
 		sales_persons=sales_persons,
 		status=status,
 		delivery_status=delivery_status,
+		customers=customers_filter,
 	)
 	period_query = {**base, "month_nums": period_months}
 	year_query = {**base, "month_nums": None}
@@ -241,6 +244,7 @@ def _customers_parent(query):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	where_sql = " AND ".join(conditions)
 	rows = frappe.db.sql(
@@ -283,6 +287,7 @@ def _qty_and_customers(query):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	count_row = frappe.db.sql(
 		f"""
@@ -319,6 +324,7 @@ def _mix_groups(query, group_sql, limit):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -365,6 +371,7 @@ def _top_customers_for_groups(query, group_sql, names):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -413,6 +420,7 @@ def _person_matrix(query, group_sql, people_names):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -469,6 +477,7 @@ def _detail_rows(query):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -520,6 +529,7 @@ def _customer_groups(query, customers):
 		query["sales_persons"],
 		query["status"],
 		query["delivery_status"],
+		query.get("customers"),
 	)
 	from_sql, _amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values

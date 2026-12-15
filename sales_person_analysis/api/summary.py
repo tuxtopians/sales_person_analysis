@@ -4,6 +4,7 @@
 """Team and person target summary for Sales Person Wise Analysis.
 
 The desk page sends the same filters as the customer / invoice / item table.
+Month on Month export writes that same table to a short-named Excel file.
 
 Actuals
 -------
@@ -32,10 +33,12 @@ from frappe.utils import cint, flt, getdate
 from sales_person_analysis.api.analysis import (
 	DOCTYPE_META,
 	_base_conditions,
+	_export_filename,
 	_get_company,
 	_item_inclusive_amount_sql,
 	_item_tax_joins,
 	_parent_amount_sql,
+	_parse_customers,
 	_parse_names,
 	_validate_delivery_status,
 	_validate_doctype,
@@ -66,7 +69,7 @@ _MONTH_NAME = {
 
 
 @frappe.whitelist()
-def get_sales_person_summary(filters=None):
+def get_sales_person_summary(filters=None, customers=None):
 	"""KPIs, per-person ranking, and month-on-month actual vs target."""
 	filters = frappe._dict(frappe.parse_json(filters) if isinstance(filters, str) else (filters or {}))
 	filters.pop("allowed_sales_persons", None)
@@ -90,6 +93,7 @@ def get_sales_person_summary(filters=None):
 	months_in_view = list(month_nums or ALL_MONTHS)
 	weeks = parse_week_list(filters.get("weeks"))
 	item_groups = _parse_names(filters.get("item_groups"))
+	customers = _parse_customers(filters, customers)
 
 	query = dict(
 		doctype=doctype,
@@ -102,6 +106,7 @@ def get_sales_person_summary(filters=None):
 		sales_persons=sales_persons,
 		status=status,
 		delivery_status=delivery_status,
+		customers=customers,
 	)
 
 	team = _period_actuals(**query)
@@ -137,6 +142,7 @@ def get_sales_person_summary(filters=None):
 		sales_persons,
 		status,
 		delivery_status,
+		customers,
 	)
 	months = _merge_months(year, months_in_view, month_rows, month_targets, prior_actuals)
 
@@ -168,6 +174,110 @@ def get_sales_person_summary(filters=None):
 		"people": people,
 		"months": months,
 	}
+
+
+@frappe.whitelist()
+def export_month_on_month(filters=None, customers=None):
+	"""Download the Month on Month table as Excel.
+
+	People are rows and months are columns, with the achievement percent beside
+	each amount, matching the desk table. A period with no people exports the
+	Sales, Target, Achievement, Change, and Change % rows instead.
+	"""
+	summary = get_sales_person_summary(filters, customers)
+
+	from frappe.utils.xlsxutils import make_xlsx
+
+	xlsx_file = make_xlsx(_month_on_month_rows(summary), _("Month on Month"))
+	frappe.response["filename"] = _export_filename("Month on Month", summary.get("year"))
+	frappe.response["filecontent"] = xlsx_file.getvalue()
+	frappe.response["type"] = "binary"
+
+
+def _month_value(mapping, month) -> float:
+	mapping = mapping or {}
+	if month in mapping:
+		return flt(mapping[month])
+	return flt(mapping.get(str(month)))
+
+
+def _pace(year_actual, year_target) -> float:
+	"""Even monthly pace used when a month has no target. Same rule as the page."""
+	if flt(year_target) > 0:
+		return flt(year_target) / 12
+	if flt(year_actual) > 0:
+		return flt(year_actual) / 12
+	return 0.0
+
+
+def _cell_pct(actual, target, pace):
+	if flt(target) > 0:
+		return flt(actual) * 100.0 / flt(target)
+	if flt(pace) > 0:
+		return flt(actual) * 100.0 / flt(pace)
+	return None
+
+
+def _month_on_month_rows(summary) -> list:
+	summary = summary or {}
+	months = list(summary.get("months") or [])
+	people = list(summary.get("people") or [])
+	labels = [row.get("label") or str(row.get("month")) for row in months]
+	if people:
+		return _people_month_rows(summary, months, people, labels)
+	return _metric_month_rows(summary, months, labels)
+
+
+def _people_month_rows(summary, months, people, labels) -> list:
+	headers = [_("Sales Person")]
+	for label in labels:
+		headers.append(label)
+		headers.append(f"{label} %")
+	headers.extend([_("Total"), _("Total %")])
+	rows = [headers]
+	for person in people:
+		pace = _pace(person.get("actual"), person.get("target"))
+		line = [person.get("sales_person") or ""]
+		for month in months:
+			actual = _month_value(person.get("by_month"), month.get("month"))
+			target = _month_value(person.get("target_by_month"), month.get("month"))
+			line.append(flt(actual))
+			line.append(_cell_pct(actual, target, pace))
+		line.append(flt(person.get("actual")))
+		line.append(person.get("achievement"))
+		rows.append(line)
+
+	team_pace = _pace(summary.get("actual"), summary.get("target"))
+	total = [_("Total")]
+	for month in months:
+		total.append(flt(month.get("actual")))
+		total.append(_cell_pct(month.get("actual"), month.get("target"), team_pace))
+	total.append(flt(summary.get("actual")))
+	total.append(summary.get("achievement"))
+	rows.append(total)
+	return rows
+
+
+def _metric_month_rows(summary, months, labels) -> list:
+	change_total = sum(flt(row.get("change")) for row in months)
+	previous_total = sum(flt(row.get("previous_actual")) for row in months)
+	change_percent_total = None if previous_total == 0 else change_total * 100.0 / previous_total
+	pace = _pace(summary.get("actual"), summary.get("target"))
+	metrics = [
+		(_("Sales"), lambda row: flt(row.get("actual")), flt(summary.get("actual"))),
+		(_("Target"), lambda row: flt(row.get("target")), flt(summary.get("target"))),
+		(
+			_("Achievement"),
+			lambda row: _cell_pct(row.get("actual"), row.get("target"), pace),
+			_cell_pct(summary.get("actual"), summary.get("target"), 0),
+		),
+		(_("Change"), lambda row: flt(row.get("change")), flt(change_total)),
+		(_("Change %"), lambda row: row.get("change_percent"), change_percent_total),
+	]
+	rows = [[""] + labels + [_("Total")]]
+	for label, cell, total in metrics:
+		rows.append([label, *[cell(row) for row in months], total])
+	return rows
 
 
 def _empty_summary(company, doctype, status, delivery_status, year):
@@ -227,9 +337,19 @@ def _period_actuals(
 	sales_persons,
 	status,
 	delivery_status,
+	customers=None,
 ):
 	conditions, values = _base_conditions(
-		doctype, company, meta, year, month_nums, weeks, sales_persons, status, delivery_status
+		doctype,
+		company,
+		meta,
+		year,
+		month_nums,
+		weeks,
+		sales_persons,
+		status,
+		delivery_status,
+		customers,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -260,9 +380,19 @@ def _actuals_by_person(
 	sales_persons,
 	status,
 	delivery_status,
+	customers=None,
 ):
 	conditions, values = _base_conditions(
-		doctype, company, meta, year, month_nums, weeks, sales_persons, status, delivery_status
+		doctype,
+		company,
+		meta,
+		year,
+		month_nums,
+		weeks,
+		sales_persons,
+		status,
+		delivery_status,
+		customers,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -305,10 +435,20 @@ def _actuals_by_person_month(
 	sales_persons,
 	status,
 	delivery_status,
+	customers=None,
 ):
 	"""Person actuals split by calendar month (same amount SQL as `_actuals_by_person`)."""
 	conditions, values = _base_conditions(
-		doctype, company, meta, year, month_nums, weeks, sales_persons, status, delivery_status
+		doctype,
+		company,
+		meta,
+		year,
+		month_nums,
+		weeks,
+		sales_persons,
+		status,
+		delivery_status,
+		customers,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -353,9 +493,19 @@ def _actuals_by_month(
 	sales_persons,
 	status,
 	delivery_status,
+	customers=None,
 ):
 	conditions, values = _base_conditions(
-		doctype, company, meta, year, month_nums, weeks, sales_persons, status, delivery_status
+		doctype,
+		company,
+		meta,
+		year,
+		month_nums,
+		weeks,
+		sales_persons,
+		status,
+		delivery_status,
+		customers,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -392,6 +542,7 @@ def _prior_month_actuals(
 	sales_persons,
 	status,
 	delivery_status,
+	customers=None,
 ):
 	"""Actuals for the calendar month before each visible month.
 
@@ -411,6 +562,7 @@ def _prior_month_actuals(
 			sales_persons=sales_persons,
 			status=status,
 			delivery_status=delivery_status,
+			customers=customers,
 		)
 		out[month]["month"] = prev_month
 		out[month]["year"] = prev_year

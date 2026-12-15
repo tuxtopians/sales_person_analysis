@@ -2101,3 +2101,130 @@ class TestAnalysisAPI(IntegrationTestCase):
 		customers = {row["customer"] for row in unfiltered["rows"]}
 		self.assertIn(customer_a, customers)
 		self.assertIn(customer_b, customers)
+
+		display_name = "AL NATHIR COMPUTER FOR IMPORT"
+		for name in (si_a1.name, si_a2.name):
+			frappe.db.set_value("Sales Invoice", name, "customer_name", display_name)
+		by_name = get_customer_wise_sales({**filters, "customers": [display_name]})
+		self.assertEqual({row["invoice"] for row in by_name["rows"]}, invoices)
+		self.assertNotIn(si_b.name, {row["invoice"] for row in by_name["rows"]})
+		self.assertAlmostEqual(flt(by_name["grand_total"]), flt(result["grand_total"]), places=2)
+
+		by_dict = get_customer_wise_sales({**filters, "customers": {"0": display_name}})
+		self.assertEqual({row["invoice"] for row in by_dict["rows"]}, invoices)
+
+		without_list = dict(filters)
+		without_list.pop("customers")
+		by_argument = get_customer_wise_sales(without_list, customers=[customer_a])
+		self.assertEqual({row["invoice"] for row in by_argument["rows"]}, invoices)
+
+		by_label = get_customer_wise_sales(
+			{**filters, "customers": [], "customer_names": [display_name]}
+		)
+		self.assertEqual({row["invoice"] for row in by_label["rows"]}, invoices)
+
+	def test_document_filter_limits_one_order_to_item_groups(self):
+		item, _shared = self._require_setup()
+		other = tu.second_item_different_group(item.item_group)
+		customer = tu.ensure_customer("_SPA Order Drill")
+		sp = tu.ensure_sales_person("_SPA Order Drill")
+		posting_date = today()
+		extra = [{"item_code": other.name, "qty": 1, "rate": 40}] if other else None
+		si_clicked = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=100,
+			sales_persons=[sp],
+			extra_items=extra,
+		)
+		si_other = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=2,
+			rate=80,
+			sales_persons=[sp],
+		)
+		for name in (si_clicked.name, si_other.name):
+			self.addCleanup(lambda n=name: tu.cancel_and_delete("Sales Invoice", n))
+
+		filters = {
+			"doctype": "Sales Invoice",
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+			"customers": [customer],
+			"group_by": "Item Group",
+			"documents": [si_clicked.name],
+		}
+		result = get_customer_wise_sales(filters)
+		self.assertEqual(result["documents"], [si_clicked.name])
+		self.assertEqual(result["group_by"], "Item Group")
+		self.assertGreaterEqual(result["customer_count"], 1)
+		groups = {row["item_group"] for row in result["rows"]}
+		self.assertIn(item.item_group, groups)
+		if other:
+			self.assertIn(other.item_group, groups)
+		self.assertAlmostEqual(flt(result["grand_total"]), flt(si_clicked.base_grand_total), places=2)
+		self.assertNotAlmostEqual(
+			flt(result["grand_total"]),
+			flt(si_clicked.base_grand_total) + flt(si_other.base_grand_total),
+			places=2,
+		)
+
+		both = get_customer_wise_sales({**filters, "documents": []})
+		self.assertAlmostEqual(
+			flt(both["grand_total"]),
+			flt(si_clicked.base_grand_total) + flt(si_other.base_grand_total),
+			places=2,
+		)
+
+		by_invoice_key = get_customer_wise_sales(
+			{**filters, "documents": [], "invoices": {"0": si_clicked.name}}
+		)
+		self.assertEqual(by_invoice_key["documents"], [si_clicked.name])
+		self.assertAlmostEqual(
+			flt(by_invoice_key["grand_total"]), flt(si_clicked.base_grand_total), places=2
+		)
+
+		so_clicked = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+			extra_items=extra,
+		)
+		so_other = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=30,
+			sales_persons=[sp],
+		)
+		for name in (so_clicked.name, so_other.name):
+			self.addCleanup(lambda n=name: tu.cancel_and_delete("Sales Order", n))
+		orders = get_customer_wise_sales(
+			{
+				"doctype": "Sales Order",
+				"year": getdate(posting_date).year,
+				"sales_persons": [sp],
+				"page": 1,
+				"page_size": 50,
+				"customers": [customer],
+				"group_by": "Item Group",
+				"orders": [so_clicked.name],
+			}
+		)
+		self.assertEqual(orders["documents"], [so_clicked.name])
+		self.assertAlmostEqual(flt(orders["grand_total"]), flt(so_clicked.base_grand_total), places=2)
+		self.assertIn(item.item_group, {row["item_group"] for row in orders["rows"]})

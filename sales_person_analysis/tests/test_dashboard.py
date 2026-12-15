@@ -105,6 +105,66 @@ class TestSalesPersonDashboard(IntegrationTestCase):
 		self.assertEqual(dash_march["dashboard_month"], month)
 		self.assertAlmostEqual(flt(dash_march["period_actual"]), flt(si.base_grand_total), places=2)
 
+	def test_customer_filter_limits_dashboard(self):
+		item, _customer = self._require_setup()
+		person = tu.ensure_sales_person("_SPA Dashboard Customer Filter")
+		customer_a = tu.ensure_customer("_SPA Dashboard Filter A")
+		customer_b = tu.ensure_customer("_SPA Dashboard Filter B")
+		posting_date = today()
+		si_a = tu.make_si(
+			company_name=self.company,
+			customer=customer_a,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=140,
+			sales_persons=[person],
+		)
+		si_b = tu.make_si(
+			company_name=self.company,
+			customer=customer_b,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[person],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", si_a.name))
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", si_b.name))
+		year = getdate(posting_date).year
+		month = getdate(posting_date).month
+		dash = get_sales_person_dashboard(
+			self._filters(
+				year=year,
+				sales_persons=[person],
+				dashboard_month=month,
+				customers=[customer_a],
+			)
+		)
+		self.assertAlmostEqual(flt(dash["period_actual"]), flt(si_a.base_grand_total), places=2)
+		self.assertEqual(cint_safe(dash["customer_count"]), 1)
+		self.assertEqual([row["customer"] for row in dash["customers"]], [customer_a])
+		self.assertTrue(dash["detail"])
+		self.assertTrue(all(row["customer"] == customer_a for row in dash["detail"]))
+		by_argument = get_sales_person_dashboard(
+			self._filters(year=year, sales_persons=[person], dashboard_month=month),
+			customers=[customer_a],
+		)
+		self.assertAlmostEqual(flt(by_argument["period_actual"]), flt(si_a.base_grand_total), places=2)
+		self.assertEqual([row["customer"] for row in by_argument["customers"]], [customer_a])
+		display_name = "AL NATHIR COMPUTER FOR IMPORT"
+		frappe.db.set_value("Sales Invoice", si_a.name, "customer_name", display_name)
+		by_name = get_sales_person_dashboard(
+			self._filters(
+				year=year,
+				sales_persons=[person],
+				dashboard_month=month,
+				customers=[display_name],
+			)
+		)
+		self.assertAlmostEqual(flt(by_name["period_actual"]), flt(si_a.base_grand_total), places=2)
+		self.assertEqual([row["customer"] for row in by_name["customers"]], [customer_a])
+
 	def test_guest_cannot_call_without_permission(self):
 		frappe.set_user("Guest")
 		try:

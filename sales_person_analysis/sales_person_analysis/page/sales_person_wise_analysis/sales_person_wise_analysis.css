@@ -288,7 +288,10 @@
 	background: var(--subtle-fg, #fafafa);
 }
 
-.spa-page table.spa-table tbody tr.spa-row-clickable {
+.spa-page table.spa-table tbody tr.spa-row-clickable,
+.spa-page [data-customer],
+.spa-page [data-document],
+.spa-page [data-filter-document] {
 	cursor: pointer;
 }
 
@@ -655,6 +658,18 @@
 	margin-bottom: 12px;
 }
 
+.spa-page .spa-mom-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	margin-bottom: 12px;
+}
+
+.spa-page .spa-mom-toolbar .spa-dash-heading {
+	margin-bottom: 0;
+}
+
 .spa-page .spa-month-bars {
 	display: grid;
 	grid-template-columns: repeat(12, minmax(3.2rem, 1fr));
@@ -846,10 +861,6 @@
 	font-size: 13px;
 	color: #3b4a6b;
 	padding: 10px 14px;
-	margin-bottom: 16px;
-}
-
-.spa-page .spa-analysis-kpis {
 	margin-bottom: 16px;
 }
 
