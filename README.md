@@ -31,7 +31,7 @@ Link the user on an active Employee (`user_id`) and that Employee on an enabled 
 
 ## Returns
 
-Sales Invoice mode includes submitted credit notes (`is_return` = 1, docstatus Submitted). A credit note already stores a negative VAT-inclusive total, so it reduces the customer row, the grand total, item-group amounts, and the CSV export. The week and month are the credit note's own posting date. A customer whose only document in that period is a credit note still appears, with a negative amount. Cancelled credit notes are left out.
+Sales Invoice mode includes submitted credit notes (`is_return` = 1, docstatus Submitted). A credit note already stores a negative VAT-inclusive total, so it reduces the customer row, the grand total, item-group amounts, and the Excel export. The stored amounts stay negative so net sales are not subtracted twice. The page, KPI cards, Dashboard, Month on Month, and the Excel sheet show a non-zero return or other negative amount in accounting brackets, matching the other currency columns: `(1,234.56)` or `(AED 1,234.56)`. A zero amount stays `0.00`, without brackets. The week and month are the credit note's own posting date. A customer whose only document in that period is a credit note still appears, with a negative amount. Cancelled credit notes are left out.
 
 **Payment** and **Delivery** sit on the same row as Sales Invoice and Sales Order. Each filter is All, then the settled value, then Pending. All is the default for both.
 
@@ -55,7 +55,7 @@ Sales Order has no credit note. A return does not change the submitted order tot
 
 The page has three tabs, in order: **Dashboard**, **Analysis**, and **Month on Month**. Dashboard opens first and is the team and person tracker. **Analysis** is the customer / invoice / item table. **Month on Month** is people as rows and calendar months as columns, with a Total column. Sales Person, Year, and Period sit in the page head and apply on every tab. January compares with December of the previous year.
 
-Dashboard, Analysis, and Month on Month use the same achievement colours: green is 100% or more of target, amber is 70–99%, red is below 70%. When a period has no Sales Person target, the same bands use an even monthly pace (year sales ÷ 12) so the colours still show. Analysis shows Target / Achieved / Achievement % cards and colours negative totals red. Month on Month colours each person-month cell by actual vs that month’s target, or vs pace when the target is missing.
+Dashboard, Analysis, and Month on Month use the same achievement colours: green is 100% or more of target, amber is 70–99%, red is below 70%. When a period has no Sales Person target, the same bands use an even monthly pace (year sales ÷ 12) so the colours still show. Analysis shows Target / Achieved / Achievement % cards. Negative totals stay in the normal text colour and use accounting brackets. Month on Month colours each person-month cell by actual vs that month’s target, or vs pace when the target is missing.
 
 Dashboard and Month on Month amounts of 1,000,000 or more show in millions (M) with two decimal places. Hover a value to see the full amount. The Analysis table keeps full currency values. A person tracker adds a customer → brand → item group qty table. Click a leaderboard or heatmap row to open that person’s tracker. The page-head Sales Person filter returns to the team view.
 

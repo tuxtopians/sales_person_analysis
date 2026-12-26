@@ -455,6 +455,11 @@
 	line-height: 1.2;
 }
 
+.spa-page .spa-kpi .spa-kpi-amount,
+.spa-page table.table td.spa-heat-cell .spa-heat-amount {
+	color: var(--text-color, #1f272e) !important;
+}
+
 .spa-page .spa-rank-list {
 	display: flex;
 	flex-direction: column;
@@ -587,7 +592,7 @@
 	background: var(--subtle-fg, #f3f3f3);
 }
 
-/* spa-colour-v8 */
+/* spa-colour-v10 */
 .spa-page .spa-status-banner {
 	background: #fff;
 	border: 1px solid #e3e7ee;
@@ -869,11 +874,6 @@
 	font-size: 11px;
 	font-weight: 600;
 	margin-top: 0.15rem;
-}
-
-.spa-page .spa-amount-neg {
-	color: #c4413a;
-	font-weight: 600;
 }
 
 .spa-page .spa-amount-pending {
