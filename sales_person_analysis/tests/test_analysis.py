@@ -99,6 +99,7 @@ class TestAnalysisAPI(IntegrationTestCase):
 			self.assertEqual(opts["period"]["weeks"], [1, 2, 3, 4, 5, 6])
 			self.assertEqual(opts["period"]["week_start"], 1)
 			self.assertTrue(opts["period"].get("week_labels"))
+			self.assertEqual(opts["invoiced"], 0)
 
 	def test_get_period_options_whitelist(self):
 		opts = get_period_options(half="H1", quarter="Q3")
@@ -123,6 +124,7 @@ class TestAnalysisAPI(IntegrationTestCase):
 		self.assertEqual(result["customer_count"], 0)
 		self.assertEqual(result["doctype"], "Sales Invoice")
 		self.assertEqual(result["group_by"], "Customer")
+		self.assertEqual(result["invoiced"], 0)
 
 	def test_contradictory_period_empty(self):
 		if not self.company:
@@ -481,6 +483,110 @@ class TestAnalysisAPI(IntegrationTestCase):
 			flt(delivered_order.base_grand_total) + flt(skip_order.base_grand_total),
 			places=2,
 		)
+
+	def test_invoiced_flag_splits_sales_orders(self):
+		item, customer = self._require_setup()
+		sp = tu.ensure_sales_person("_SPA Cov Invoiced")
+		posting_date = add_days(today(), -2)
+
+		open_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			open_order.name,
+			{"billing_status": "Not Billed", "per_billed": 0},
+		)
+		partly_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=60,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			partly_order.name,
+			{"billing_status": "Partly Billed", "per_billed": 40},
+		)
+		invoiced_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=45,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			invoiced_order.name,
+			{"billing_status": "Fully Billed", "per_billed": 100},
+		)
+		closed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=20,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			closed_order.name,
+			{"billing_status": "Closed", "per_billed": 0},
+		)
+		covering_invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=30,
+			sales_persons=[sp],
+		)
+
+		for name, doctype in (
+			(open_order.name, "Sales Order"),
+			(partly_order.name, "Sales Order"),
+			(invoiced_order.name, "Sales Order"),
+			(closed_order.name, "Sales Order"),
+			(covering_invoice.name, "Sales Invoice"),
+		):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amount(doctype, invoiced=None):
+			payload = {"doctype": doctype, **filters}
+			if invoiced is not None:
+				payload["invoiced"] = invoiced
+			result = get_customer_wise_sales(payload)
+			if doctype == "Sales Order":
+				self.assertEqual(result["invoiced"], 0 if invoiced in (None, 0) else 1)
+			return flt(tu.amount_for_customer(result, customer) or 0)
+
+		pending = flt(open_order.base_grand_total) + flt(partly_order.base_grand_total)
+		invoiced = flt(invoiced_order.base_grand_total) + flt(closed_order.base_grand_total)
+		self.assertAlmostEqual(amount("Sales Order"), pending, places=2)
+		self.assertAlmostEqual(amount("Sales Order", 0), pending, places=2)
+		self.assertAlmostEqual(amount("Sales Order", 1), invoiced, places=2)
+		self.assertAlmostEqual(amount("Sales Invoice", 1), flt(covering_invoice.base_grand_total), places=2)
+		self.assertAlmostEqual(amount("Sales Invoice", 0), flt(covering_invoice.base_grand_total), places=2)
 
 	def test_pending_excludes_cancelled(self):
 		item, customer = self._require_setup()

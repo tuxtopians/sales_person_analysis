@@ -174,9 +174,21 @@
 	white-space: nowrap;
 }
 
-.spa-page .spa-radio input {
+.spa-page .spa-radio input,
+.spa-page .spa-check input {
 	margin: 0;
 	accent-color: var(--primary, #2490ef);
+}
+
+.spa-page .spa-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	margin: 0;
+	font-size: var(--text-sm);
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
 }
 
 .spa-page .spa-count-badge {

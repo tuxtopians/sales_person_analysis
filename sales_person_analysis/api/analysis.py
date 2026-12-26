@@ -36,6 +36,10 @@ Amount rules
 - Delivery status is a separate filter on the same submitted documents.
   Pending means stock is still to deliver. Delivered means nothing is left
   to deliver. All is both, and it is the default. See _delivery_condition.
+- Sales Order has an Invoiced flag, unchecked by default. Unchecked means
+  not fully billed (Not Billed or Partly Billed). Checked means invoiced:
+  Fully Billed, Closed, or per_billed at ERPNext's 99.999999 cutoff. See
+  _invoiced_condition. Sales Invoice ignores the flag.
 - Sales Order has no return document. A credit note does not change a
   submitted order's base_grand_total, so Sales Order mode is order totals only.
 - Group by Customer or Invoice without an item-group filter uses each
@@ -76,6 +80,8 @@ from sales_person_analysis.constants import (
 	GROUP_INVOICE,
 	GROUP_ITEM,
 	GROUP_ITEM_GROUP,
+	INVOICED_NO,
+	INVOICED_YES,
 	MAX_EXPORT_FILENAME,
 	MAX_EXPORT_ROWS,
 	STATUS_ALL,
@@ -107,11 +113,13 @@ def get_filter_options(
 	doctype: str = "Sales Invoice",
 	status: str | None = None,
 	delivery_status: str | None = None,
+	invoiced=None,
 ):
 	"""Return sales persons, item groups, years, and period hierarchy options."""
 	doctype = _validate_doctype(doctype)
 	status = _validate_status(status)
 	delivery_status = _validate_delivery_status(delivery_status)
+	invoiced = _validate_invoiced(invoiced)
 	ctx = _scope_or_throw()
 	company = _get_company()
 	if ctx["restricted"]:
@@ -126,9 +134,10 @@ def get_filter_options(
 		"currency": frappe.get_cached_value("Company", company, "default_currency") or "",
 		"sales_persons": sales_persons,
 		"item_groups": _get_item_groups(),
-		"years": _get_years(doctype, company, year_sales_persons, status, delivery_status),
+		"years": _get_years(doctype, company, year_sales_persons, status, delivery_status, invoiced),
 		"status": status,
 		"delivery_status": delivery_status,
+		"invoiced": invoiced,
 		"period": hierarchy_options(year=getdate().year),
 		"restriction": public_restriction(ctx),
 	}
@@ -149,6 +158,7 @@ def get_customer_wise_sales(filters=None):
 	doctype = _validate_doctype(filters.get("doctype") or "Sales Invoice")
 	status = _validate_status(filters.get("status"))
 	delivery_status = _validate_delivery_status(filters.get("delivery_status"))
+	invoiced = _validate_invoiced(filters.get("invoiced"))
 	group_by = _validate_group_by(filters.get("group_by"))
 
 	page = max(cint(filters.get("page") or 1), 1)
@@ -167,7 +177,7 @@ def get_customer_wise_sales(filters=None):
 
 	month_nums = resolve_months(filters.get("half"), filters.get("quarter"), filters.get("months"))
 	if month_nums is not None and not month_nums:
-		return _empty_result(company, doctype, page, page_size, status, delivery_status, group_by)
+		return _empty_result(company, doctype, page, page_size, status, delivery_status, group_by, invoiced)
 
 	weeks = parse_week_list(filters.get("weeks"))
 	item_groups = _parse_names(filters.get("item_groups"))
@@ -183,6 +193,7 @@ def get_customer_wise_sales(filters=None):
 		sales_persons,
 		status,
 		delivery_status,
+		invoiced,
 	)
 
 	if _uses_item_level(group_by, item_groups):
@@ -201,6 +212,7 @@ def get_customer_wise_sales(filters=None):
 		"doctype": doctype,
 		"status": status,
 		"delivery_status": delivery_status,
+		"invoiced": invoiced,
 		"group_by": group_by,
 		"rows": rows,
 		"grand_total": flt(grand_total),
@@ -301,6 +313,7 @@ def _empty_result(
 	status=STATUS_ALL,
 	delivery_status=DELIVERY_ALL,
 	group_by=GROUP_CUSTOMER,
+	invoiced=INVOICED_NO,
 ):
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
 	return {
@@ -309,6 +322,7 @@ def _empty_result(
 		"doctype": doctype,
 		"status": status,
 		"delivery_status": delivery_status,
+		"invoiced": _validate_invoiced(invoiced),
 		"group_by": _validate_group_by(group_by),
 		"rows": [],
 		"grand_total": 0.0,
@@ -338,6 +352,11 @@ def _validate_delivery_status(delivery_status: str | None) -> str:
 	if delivery_status not in DELIVERY_STATUSES:
 		frappe.throw(_("Delivery status must be All, Delivered, or Pending"))
 	return delivery_status
+
+
+def _validate_invoiced(invoiced) -> int:
+	"""0 = not invoiced (default). 1 = invoiced. Sales Invoice ignores the value."""
+	return INVOICED_YES if cint(invoiced) else INVOICED_NO
 
 
 def _validate_group_by(group_by: str | None) -> str:
@@ -455,6 +474,25 @@ def _delivery_condition(doctype: str, delivery_status: str, alias: str = "doc") 
 	return f"NOT ({pending})"
 
 
+def _invoiced_condition(doctype: str, invoiced, alias: str = "doc") -> str | None:
+	"""SQL predicate for the Sales Order invoiced flag. None for Sales Invoice.
+
+	Unchecked (default) is still to bill: Not Billed or Partly Billed.
+	Checked is invoiced: Fully Billed, Closed, or per_billed at ERPNext's
+	99.999999 cutoff. Closed billing is done work, same as delivery Closed.
+	"""
+	if doctype != "Sales Order":
+		return None
+	invoiced = _validate_invoiced(invoiced)
+	billed = (
+		f"({alias}.billing_status IN ('Fully Billed', 'Closed') "
+		f"OR IFNULL({alias}.per_billed, 0) >= 99.999999)"
+	)
+	if invoiced:
+		return billed
+	return f"NOT {billed}"
+
+
 def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 	"""Invoice still has company stock to deliver.
 
@@ -523,6 +561,7 @@ def _get_years(
 	sales_persons: list[str] | None = None,
 	status: str = STATUS_ALL,
 	delivery_status: str = DELIVERY_ALL,
+	invoiced=INVOICED_NO,
 ) -> list[int]:
 	date_field = DOCTYPE_META[doctype]["date_field"]
 	current_year = getdate().year
@@ -538,6 +577,9 @@ def _get_years(
 	delivery = _delivery_condition(doctype, delivery_status)
 	if delivery:
 		conditions.append(delivery)
+	invoiced_sql = _invoiced_condition(doctype, invoiced)
+	if invoiced_sql:
+		conditions.append(invoiced_sql)
 	if sales_persons is not None:
 		# Restricted users only see years that contain their own documents.
 		conditions.append(
@@ -584,10 +626,12 @@ def _base_conditions(
 	sales_persons,
 	status=STATUS_ALL,
 	delivery_status=DELIVERY_ALL,
+	invoiced=INVOICED_NO,
 ):
 	date_field = meta["date_field"]
 	status = _validate_status(status)
 	delivery_status = _validate_delivery_status(delivery_status)
+	invoiced = _validate_invoiced(invoiced)
 	conditions = [
 		"doc.docstatus = 1",
 		"doc.company = %(company)s",
@@ -599,6 +643,7 @@ def _base_conditions(
 	# negative. Pending / Paid splits those submitted documents by what is
 	# still due. All leaves the split off. Cancelled rows are excluded by
 	# docstatus = 1. Dates use the document's own posting or transaction date.
+	# Sales Order also splits by the Invoiced flag: default is not billed.
 
 	payment = _payment_condition(doctype, status)
 	if payment:
@@ -607,6 +652,10 @@ def _base_conditions(
 	delivery = _delivery_condition(doctype, delivery_status)
 	if delivery:
 		conditions.append(delivery)
+
+	invoiced_sql = _invoiced_condition(doctype, invoiced)
+	if invoiced_sql:
+		conditions.append(invoiced_sql)
 
 	if month_nums is not None:
 		conditions.append(f"MONTH(doc.`{date_field}`) IN %(months)s")

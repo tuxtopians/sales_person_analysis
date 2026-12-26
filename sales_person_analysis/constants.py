@@ -29,6 +29,11 @@ DELIVERY_ALL = "All"
 DELIVERY_DELIVERED = "Delivered"
 DELIVERY_PENDING = "Pending"
 DELIVERY_STATUSES = (DELIVERY_ALL, DELIVERY_DELIVERED, DELIVERY_PENDING)
+
+# Sales Order invoiced flag. Unchecked (0) is the default: not fully billed.
+# Checked (1) is fully billed or closed. Sales Invoice ignores this flag.
+INVOICED_NO = 0
+INVOICED_YES = 1
 DEFAULT_PAGE_SIZE = 20
 MAX_EXPORT_ROWS = 10000
 
