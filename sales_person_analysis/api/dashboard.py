@@ -31,6 +31,7 @@ from sales_person_analysis.api.analysis import (
 	_parse_names,
 	_validate_delivery_status,
 	_validate_doctype,
+	_validate_invoiced,
 	_validate_status,
 )
 from sales_person_analysis.api.period import ALL_MONTHS, NUM_TO_MONTH_ABBR
@@ -66,6 +67,7 @@ def get_sales_person_dashboard(filters=None, customers=None):
 	doctype = _validate_doctype(filters.get("doctype") or "Sales Invoice")
 	status = _validate_status(filters.get("status"))
 	delivery_status = _validate_delivery_status(filters.get("delivery_status"))
+	invoiced = _validate_invoiced(filters.get("invoiced"))
 
 	year = cint(filters.get("year"))
 	if not year:
@@ -95,6 +97,7 @@ def get_sales_person_dashboard(filters=None, customers=None):
 		status=status,
 		delivery_status=delivery_status,
 		customers=customers_filter,
+		invoiced=invoiced,
 	)
 	period_query = {**base, "month_nums": period_months}
 	year_query = {**base, "month_nums": None}
@@ -245,6 +248,7 @@ def _customers_parent(query):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	where_sql = " AND ".join(conditions)
 	rows = frappe.db.sql(
@@ -288,6 +292,7 @@ def _qty_and_customers(query):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	count_row = frappe.db.sql(
 		f"""
@@ -325,6 +330,7 @@ def _mix_groups(query, group_sql, limit):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -372,6 +378,7 @@ def _top_customers_for_groups(query, group_sql, names):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -421,6 +428,7 @@ def _person_matrix(query, group_sql, people_names):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -478,6 +486,7 @@ def _detail_rows(query):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	from_sql, amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values
@@ -530,6 +539,7 @@ def _customer_groups(query, customers):
 		query["status"],
 		query["delivery_status"],
 		query.get("customers"),
+		invoiced=query.get("invoiced"),
 	)
 	from_sql, _amount_sql, conditions, values = _line_from(
 		query["doctype"], query["meta"], query["item_groups"], conditions, values

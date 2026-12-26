@@ -42,6 +42,7 @@ from sales_person_analysis.api.analysis import (
 	_parse_names,
 	_validate_delivery_status,
 	_validate_doctype,
+	_validate_invoiced,
 	_validate_status,
 )
 from sales_person_analysis.api.period import (
@@ -76,6 +77,7 @@ def get_sales_person_summary(filters=None, customers=None):
 	doctype = _validate_doctype(filters.get("doctype") or "Sales Invoice")
 	status = _validate_status(filters.get("status"))
 	delivery_status = _validate_delivery_status(filters.get("delivery_status"))
+	invoiced = _validate_invoiced(filters.get("invoiced"))
 
 	year = cint(filters.get("year"))
 	if not year:
@@ -107,6 +109,7 @@ def get_sales_person_summary(filters=None, customers=None):
 		status=status,
 		delivery_status=delivery_status,
 		customers=customers,
+		invoiced=invoiced,
 	)
 
 	team = _period_actuals(**query)
@@ -143,6 +146,7 @@ def get_sales_person_summary(filters=None, customers=None):
 		status,
 		delivery_status,
 		customers,
+		invoiced,
 	)
 	months = _merge_months(year, months_in_view, month_rows, month_targets, prior_actuals)
 
@@ -338,6 +342,7 @@ def _period_actuals(
 	status,
 	delivery_status,
 	customers=None,
+	invoiced=0,
 ):
 	conditions, values = _base_conditions(
 		doctype,
@@ -350,6 +355,7 @@ def _period_actuals(
 		status,
 		delivery_status,
 		customers,
+		invoiced=invoiced,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -381,6 +387,7 @@ def _actuals_by_person(
 	status,
 	delivery_status,
 	customers=None,
+	invoiced=0,
 ):
 	conditions, values = _base_conditions(
 		doctype,
@@ -393,6 +400,7 @@ def _actuals_by_person(
 		status,
 		delivery_status,
 		customers,
+		invoiced=invoiced,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -436,6 +444,7 @@ def _actuals_by_person_month(
 	status,
 	delivery_status,
 	customers=None,
+	invoiced=0,
 ):
 	"""Person actuals split by calendar month (same amount SQL as `_actuals_by_person`)."""
 	conditions, values = _base_conditions(
@@ -449,6 +458,7 @@ def _actuals_by_person_month(
 		status,
 		delivery_status,
 		customers,
+		invoiced=invoiced,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -494,6 +504,7 @@ def _actuals_by_month(
 	status,
 	delivery_status,
 	customers=None,
+	invoiced=0,
 ):
 	conditions, values = _base_conditions(
 		doctype,
@@ -506,6 +517,7 @@ def _actuals_by_month(
 		status,
 		delivery_status,
 		customers,
+		invoiced=invoiced,
 	)
 	from_sql, amount_sql, conditions, values = _from_and_amount(
 		doctype, meta, item_groups, conditions, values
@@ -543,6 +555,7 @@ def _prior_month_actuals(
 	status,
 	delivery_status,
 	customers=None,
+	invoiced=0,
 ):
 	"""Actuals for the calendar month before each visible month.
 
@@ -563,6 +576,7 @@ def _prior_month_actuals(
 			status=status,
 			delivery_status=delivery_status,
 			customers=customers,
+			invoiced=invoiced,
 		)
 		out[month]["month"] = prev_month
 		out[month]["year"] = prev_year
