@@ -31,7 +31,7 @@ Link the user on an active Employee (`user_id`) and that Employee on an enabled 
 
 ## Returns
 
-Sales Invoice mode includes submitted credit notes (`is_return` = 1, docstatus Submitted). A credit note already stores a negative VAT-inclusive total, so it reduces the customer row, the grand total, item-group amounts, and the CSV export. The week and month are the credit note's own posting date. A customer whose only document in that period is a credit note still appears, with a negative amount. Cancelled credit notes are left out.
+Sales Invoice mode includes submitted credit notes (`is_return` = 1, docstatus Submitted). A credit note already stores a negative VAT-inclusive total, so it reduces the customer row, the grand total, item-group amounts, and the Excel export. The stored amounts stay negative so net sales are not subtracted twice. The page, KPI cards, Dashboard, Month on Month, and the Excel sheet show a non-zero return or other negative amount in accounting brackets, matching the other currency columns: `(1,234.56)` or `(AED 1,234.56)`. A zero amount stays `0.00`, without brackets. The week and month are the credit note's own posting date. A customer whose only document in that period is a credit note still appears, with a negative amount. Cancelled credit notes are left out.
 
 **Payment** and **Delivery** sit on the same row as Sales Invoice and Sales Order. Each filter is All, then the settled value, then Pending. All is the default for both.
 

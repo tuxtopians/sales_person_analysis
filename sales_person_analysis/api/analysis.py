@@ -27,6 +27,9 @@ Amount rules
   and item-wise tax as negative numbers, so the SUM subtracts the return.
   Do not negate those amounts again. Week and month use the credit note's
   own posting_date. Drafts and cancelled credit notes stay out.
+  Display keeps those signed numbers. Non-zero negatives are shown in
+  accounting brackets, for example (1,234.56) or (AED 1,234.56). Zero
+  stays 0.00.
 - Payment status filters submitted documents only. Pending means money is
   still due: a Sales Invoice with outstanding_amount > 0, or a Sales Order
   whose order total is not covered by payments on linked submitted invoices
@@ -80,7 +83,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, getdate
+from frappe.utils import cint, flt, fmt_money, get_currency_precision, getdate
 
 from sales_person_analysis.api.period import (
 	hierarchy_options,
@@ -288,7 +291,11 @@ def export_customer_wise_sales(filters=None):
 
 	from frappe.utils.xlsxutils import make_xlsx
 
-	xlsx_file = make_xlsx(_excel_rows(data), _("Sales Person Analysis"))
+	xlsx_file = make_xlsx(
+		_excel_rows(data),
+		_("Sales Person Analysis"),
+		styles=_excel_accounting_styles(data),
+	)
 	frappe.response["filename"] = _export_filename(data.get("doctype"), parsed.get("year"))
 	frappe.response["filecontent"] = xlsx_file.getvalue()
 	frappe.response["type"] = "binary"
@@ -307,6 +314,74 @@ def _export_filename(doctype: str | None = None, year=None) -> str:
 	max_stem = max(1, MAX_EXPORT_FILENAME - len(".xlsx"))
 	stem = stem[:max_stem].rstrip("._") or "SPA"
 	return f"{stem}.xlsx"
+
+
+def _display_precision(precision: int | None = None) -> int:
+	if precision is not None:
+		return cint(precision)
+	currency_precision = get_currency_precision()
+	if currency_precision is None:
+		return 2
+	return cint(currency_precision)
+
+
+def format_accounting_amount(value, currency: str | None = None, precision: int | None = None) -> str:
+	"""Currency text matching the desk page.
+
+	Non-zero negatives, including credit-note returns, are wrapped in
+	brackets: (1,234.56) or (AED 1,234.56). Zero stays unbracketed.
+	The numeric sign of `value` is not changed.
+	"""
+	precision = _display_precision(precision)
+	amount = flt(value, precision)
+	if amount < 0:
+		return f"({fmt_money(abs(amount), precision=precision, currency=currency or None)})"
+	return fmt_money(amount, precision=precision, currency=currency or None)
+
+
+def accounting_excel_number_format(currency: str | None = None) -> str:
+	"""Excel format that keeps amounts numeric and shows negatives in brackets."""
+	from frappe.locale import get_number_format as _get_format
+
+	number_format = _get_format()
+	precision = _display_precision()
+	integer_part = "#,##0" if number_format.thousands_separator else "#0"
+	decimal_part = ("." + "0" * precision) if precision > 0 else ""
+	number = f"{integer_part}{decimal_part}"
+
+	symbol = None
+	symbol_on_right = False
+	if currency and frappe.defaults.get_global_default("hide_currency_symbol") not in ("1", "Yes"):
+		symbol = frappe.db.get_value("Currency", currency, "symbol", cache=True) or currency
+		symbol_on_right = bool(frappe.db.get_value("Currency", currency, "symbol_on_right", cache=True))
+
+	if not symbol:
+		return f"{number};({number});{number}"
+	if symbol_on_right:
+		return f'{number}" {symbol}";({number}" {symbol}");{number}" {symbol}"'
+	return f'"{symbol} "{number};("{symbol} "{number});"{symbol} "{number}'
+
+
+def _excel_money_column_indexes(data) -> list[int]:
+	"""Amount columns on the export sheet, including pending values."""
+	data = data or {}
+	group_by = _validate_group_by(data.get("group_by"))
+	start = 2 if group_by == GROUP_INVOICE else 1
+	return list(range(start, start + 1 + len(_pending_column_keys(data))))
+
+
+def _excel_accounting_styles(data) -> dict:
+	"""Keep export amounts numeric. Negatives display in accounting brackets."""
+	data = data or {}
+	styles = [
+		{"bold": True},
+		{"num_format": accounting_excel_number_format(data.get("currency") or ""), "align": "right"},
+	]
+	return {
+		"styles": styles,
+		"row_styles": {0: [0]},
+		"column_styles": {idx: [1] for idx in _excel_money_column_indexes(data)},
+	}
 
 
 def _pending_column_keys(data) -> list[str]:

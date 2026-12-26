@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v8
+// spa-colour-v9
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -1221,7 +1221,7 @@ class SalesPersonWiseAnalysis {
 		const total = flt(this.data.grand_total);
 		const $grand = this.$root.find(".spa-grand-total").first().find(".spa-amount");
 		$grand.toggleClass("spa-amount-neg", total < 0);
-		$grand.text(format_currency(total, currency));
+		$grand.text(format_accounting_currency(total, currency));
 		const pace =
 			cint(this.state.dashboard_month) || (this.state.months && this.state.months.length === 1)
 				? this.dashboard_month_pace()
@@ -2090,17 +2090,32 @@ function format_percent(value) {
 	return `${flt(value, 2)}%`;
 }
 
+function currency_display_precision() {
+	return cint(frappe.boot && frappe.boot.sysdefaults && frappe.boot.sysdefaults.currency_precision) || 2;
+}
+
+function format_accounting_currency(value, currency) {
+	// Credit notes and net returns stay negative in the data. Show that sign
+	// as accounting brackets so a return is never read as a positive sale.
+	const precision = currency_display_precision();
+	const amount = flt(value, precision);
+	if (amount < 0) return `(${format_currency(Math.abs(amount), currency, precision)})`;
+	return format_currency(amount, currency, precision);
+}
+
 function format_short_amount(value, currency) {
 	const n = flt(value);
 	const abs = Math.abs(n);
-	if (abs < 1_000_000) return format_currency(n, currency);
+	if (abs < 1_000_000) return format_accounting_currency(n, currency);
 	const scaled = abs / 1_000_000;
-	const compact = (n < 0 ? -1 : 1) * Number(scaled.toFixed(2));
-	return `${format_currency(compact, currency)}M`;
+	const compact = Number(scaled.toFixed(2));
+	const formatted = `${format_currency(compact, currency)}M`;
+	if (n < 0) return `(${formatted})`;
+	return formatted;
 }
 
 function format_short_html(value, currency) {
-	const full = format_currency(flt(value), currency);
+	const full = format_accounting_currency(flt(value), currency);
 	const short = format_short_amount(value, currency);
 	const safe_full = frappe.utils.escape_html(full);
 	const safe_short = frappe.utils.escape_html(short);
@@ -2142,7 +2157,7 @@ function band_pill(value) {
 
 function format_signed_amount(value, currency) {
 	const amount = flt(value);
-	const html = format_currency(amount, currency);
+	const html = format_accounting_currency(amount, currency);
 	if (amount < 0) return `<span class="spa-amount-neg">${html}</span>`;
 	return html;
 }

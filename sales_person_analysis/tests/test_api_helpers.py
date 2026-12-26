@@ -753,6 +753,85 @@ class TestApiHelpers(UnitTestCase):
 		self.assertNotIn("-1 *", sql)
 		self.assertNotIn("- doc.base_grand_total", sql)
 
+	def test_format_accounting_amount_brackets_nonzero_returns(self):
+		shown = analysis_mod.format_accounting_amount(-1234.56, precision=2)
+		self.assertTrue(shown.startswith("(") and shown.endswith(")"))
+		self.assertIn("1,234.56", shown)
+		self.assertNotIn("-", shown)
+		self.assertEqual(analysis_mod.format_accounting_amount(-1234.56, precision=2), shown)
+
+		with_currency = analysis_mod.format_accounting_amount(-1234.56, currency="AED", precision=2)
+		self.assertTrue(with_currency.startswith("(") and with_currency.endswith(")"))
+		self.assertIn("1,234.56", with_currency)
+		self.assertNotIn("-", with_currency)
+
+	def test_format_accounting_amount_leaves_zero_and_positive_unbracketed(self):
+		zero = analysis_mod.format_accounting_amount(0, precision=2)
+		self.assertEqual(zero, "0.00")
+		self.assertNotIn("(", zero)
+		self.assertNotIn(")", zero)
+
+		positive = analysis_mod.format_accounting_amount(1234.56, precision=2)
+		self.assertEqual(positive, "1,234.56")
+		self.assertNotIn("(", positive)
+
+		# A rounded display zero must not pick up brackets.
+		self.assertEqual(analysis_mod.format_accounting_amount(-0.001, precision=2), "0.00")
+
+	def test_format_accounting_amount_does_not_change_net_math(self):
+		invoice = 2500.0
+		credit = -750.25
+		net = invoice + credit
+		self.assertAlmostEqual(net, 1749.75)
+		self.assertLess(credit, 0)
+		shown = analysis_mod.format_accounting_amount(credit, precision=2)
+		self.assertTrue(shown.startswith("(") and shown.endswith(")"))
+		self.assertEqual(analysis_mod.format_accounting_amount(net, precision=2), "1,749.75")
+		# Display must not flip the stored sign and subtract the return again.
+		self.assertNotAlmostEqual(invoice - credit, net)
+
+	def test_excel_return_format_uses_brackets_and_keeps_numeric_amounts(self):
+		plain = analysis_mod.accounting_excel_number_format()
+		self.assertIn("(", plain)
+		self.assertIn(")", plain)
+		self.assertTrue(plain.endswith("#,##0.00") or plain.split(";")[-1] == "#,##0.00")
+
+		with_currency = analysis_mod.accounting_excel_number_format("AED")
+		self.assertIn("(", with_currency)
+		self.assertIn("#,##0.00", with_currency)
+
+		rows = analysis_mod._excel_rows(
+			{
+				"currency": "AED",
+				"rows": [
+					{"customer": "C1", "customer_name": "Alpha", "amount": 2500},
+					{"customer": "C2", "customer_name": "Return Co", "amount": -1234.56},
+					{"customer": "C3", "customer_name": "Zero Co", "amount": 0},
+				],
+				"grand_total": 1265.44,
+			}
+		)
+		self.assertEqual(flt(rows[2][1]), -1234.56)
+		self.assertEqual(flt(rows[3][1]), 0)
+		self.assertAlmostEqual(flt(rows[1][1]) + flt(rows[2][1]) + flt(rows[3][1]), flt(rows[-1][1]))
+
+		styles = analysis_mod._excel_accounting_styles(
+			{"currency": "AED", "group_by": "Customer", "rows": [], "grand_total": 0}
+		)
+		self.assertEqual(styles["column_styles"][1], [1])
+		self.assertIn("(", styles["styles"][1]["num_format"])
+
+		invoice_styles = analysis_mod._excel_accounting_styles(
+			{
+				"currency": "AED",
+				"group_by": "Invoice",
+				"payment_pending_total": 0,
+				"rows": [],
+				"grand_total": 0,
+			}
+		)
+		self.assertEqual(sorted(invoice_styles["column_styles"]), [2, 3])
+
 	def test_inclusive_line_amount_no_tax_and_zero_base(self):
 		self.assertAlmostEqual(analysis_mod.inclusive_line_amount(200, 0, 200, 0, 200), 200)
 		self.assertAlmostEqual(analysis_mod.inclusive_line_amount(100, 15, 100, 15, 115), 115)

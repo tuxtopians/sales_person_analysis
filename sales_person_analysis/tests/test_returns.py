@@ -13,7 +13,11 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_months, flt, getdate, today
 
-from sales_person_analysis.api.analysis import get_customer_wise_sales, inclusive_line_amount
+from sales_person_analysis.api.analysis import (
+	format_accounting_amount,
+	get_customer_wise_sales,
+	inclusive_line_amount,
+)
 from sales_person_analysis.api.period import NUM_TO_MONTH_ABBR, week_of_month
 from sales_person_analysis.tests import utils as tu
 
@@ -118,6 +122,30 @@ class TestSalesReturns(IntegrationTestCase):
 		self.assertEqual(result["customer_count"], 1)
 		self.assertEqual(len(result["rows"]), 1)
 
+		invoice_rows = self._query(
+			day,
+			sp,
+			months=[NUM_TO_MONTH_ABBR[day.month]],
+			weeks=[week],
+			group_by="Invoice",
+			export=1,
+		)
+		credit_row = next(row for row in invoice_rows["rows"] if row["invoice"] == credit.name)
+		self.assertLess(flt(credit_row["amount"]), 0)
+		self.assertAlmostEqual(flt(credit_row["amount"]), flt(credit.base_grand_total), places=2)
+		shown = format_accounting_amount(credit_row["amount"], invoice_rows.get("currency"))
+		self.assertTrue(shown.startswith("(") and shown.endswith(")"))
+		self.assertNotIn("-", shown)
+		# Net of invoice + credit stays the signed sum. Brackets are display only.
+		self.assertAlmostEqual(
+			sum(flt(row["amount"]) for row in invoice_rows["rows"]),
+			expected,
+			places=2,
+		)
+		zero_shown = format_accounting_amount(0, invoice_rows.get("currency"))
+		self.assertNotIn("(", zero_shown)
+		self.assertNotIn(")", zero_shown)
+
 	def test_return_uses_its_own_week_and_month(self):
 		item, customer, sp = self._prepare("_SPA Return Period", "_SPA Return Period SP")
 		early = _past_day(2, 2)
@@ -180,6 +208,9 @@ class TestSalesReturns(IntegrationTestCase):
 		self.assertAlmostEqual(month_amount, flt(month_credit.base_grand_total), places=2)
 		self.assertLess(month_amount, 0)
 		self.assertAlmostEqual(flt(only_return_month["grand_total"]), month_amount, places=2)
+		shown_month = format_accounting_amount(month_amount, only_return_month.get("currency"))
+		self.assertTrue(shown_month.startswith("(") and shown_month.endswith(")"))
+		self.assertNotIn("-", shown_month)
 
 	def test_item_group_return_keeps_mixed_vat_rates(self):
 		item, customer, sp = self._prepare("_SPA Return VAT", "_SPA Return VAT SP")
