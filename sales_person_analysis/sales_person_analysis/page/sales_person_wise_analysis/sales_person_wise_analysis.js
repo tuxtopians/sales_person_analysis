@@ -1,6 +1,6 @@
 // Copyright (c) 2026, Savad Ibrahim and Contributors
 // License: MIT
-// spa-colour-v9
+// spa-colour-v10
 
 const HEAD_FILTERS_KEY = "sales_person_analysis:head_filters";
 
@@ -1124,11 +1124,11 @@ class SalesPersonWiseAnalysis {
 			<div class="spa-kpi-grid">
 				<div class="spa-kpi">
 					<div class="spa-kpi-label">${__("Target")}</div>
-					<div class="spa-kpi-value">${format_short_html(this.summary.target, currency)}</div>
+					<div class="spa-kpi-value spa-kpi-amount">${format_short_html(this.summary.target, currency)}</div>
 				</div>
 				<div class="spa-kpi ${tone}"${band_style(tone)}>
 					<div class="spa-kpi-label">${__("Achieved")}</div>
-					<div class="spa-kpi-value">${format_short_html(this.summary.actual, currency)}</div>
+					<div class="spa-kpi-value spa-kpi-amount">${format_short_html(this.summary.actual, currency)}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(tone, width)}</div>
 				</div>
 				<div class="spa-kpi ${tone}"${band_style(tone)}>
@@ -1143,7 +1143,7 @@ class SalesPersonWiseAnalysis {
 	heat_amount_cell(actual, pct, currency) {
 		const tone = band_class(pct);
 		return `<td class="spa-col-amount spa-heat-cell ${tone}"${band_style(tone)}>
-			<div>${format_short_html(actual, currency)}</div>
+			<div class="spa-heat-amount">${format_short_html(actual, currency)}</div>
 			<div class="spa-heat-pct">${format_percent(pct)}</div>
 		</td>`;
 	}
@@ -1220,7 +1220,6 @@ class SalesPersonWiseAnalysis {
 	render_totals(currency) {
 		const total = flt(this.data.grand_total);
 		const $grand = this.$root.find(".spa-grand-total").first().find(".spa-amount");
-		$grand.toggleClass("spa-amount-neg", total < 0);
 		$grand.text(format_accounting_currency(total, currency));
 		const pace =
 			cint(this.state.dashboard_month) || (this.state.months && this.state.months.length === 1)
@@ -1327,11 +1326,11 @@ class SalesPersonWiseAnalysis {
 			<div class="spa-kpi-grid spa-kpi-grid-six">
 				<div class="spa-kpi">
 					<div class="spa-kpi-label">${__("Target")}</div>
-					<div class="spa-kpi-value">${target}</div>
+					<div class="spa-kpi-value spa-kpi-amount">${target}</div>
 				</div>
 				<div class="spa-kpi ${period_band}"${band_style(period_band)}>
 					<div class="spa-kpi-label">${__("Achieved")}</div>
-					<div class="spa-kpi-value">${actual}</div>
+					<div class="spa-kpi-value spa-kpi-amount">${actual}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(period_band, period_width)}</div>
 				</div>
 				<div class="spa-kpi ${period_band}"${band_style(period_band)}>
@@ -1341,7 +1340,7 @@ class SalesPersonWiseAnalysis {
 				</div>
 				<div class="spa-kpi">
 					<div class="spa-kpi-label">${balance_label}</div>
-					<div class="spa-kpi-value">${balance}</div>
+					<div class="spa-kpi-value spa-kpi-amount">${balance}</div>
 				</div>
 				<div class="spa-kpi">
 					<div class="spa-kpi-label">${__("Customers billed")}</div>
@@ -1349,7 +1348,7 @@ class SalesPersonWiseAnalysis {
 				</div>
 				<div class="spa-kpi ${year_band}"${band_style(year_band)}>
 					<div class="spa-kpi-label">${__("Year sales")}</div>
-					<div class="spa-kpi-value">${year_sales}</div>
+					<div class="spa-kpi-value spa-kpi-amount">${year_sales}</div>
 					<div class="spa-target-bar-wrap spa-kpi-bar">${band_fill(year_band, year_width)}</div>
 				</div>
 			</div>
@@ -2156,10 +2155,7 @@ function band_pill(value) {
 }
 
 function format_signed_amount(value, currency) {
-	const amount = flt(value);
-	const html = format_accounting_currency(amount, currency);
-	if (amount < 0) return `<span class="spa-amount-neg">${html}</span>`;
-	return html;
+	return format_accounting_currency(value, currency);
 }
 
 function format_pending_amount(value, currency) {

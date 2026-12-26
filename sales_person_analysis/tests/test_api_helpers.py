@@ -820,6 +820,10 @@ class TestApiHelpers(UnitTestCase):
 		)
 		self.assertEqual(styles["column_styles"][1], [1])
 		self.assertIn("(", styles["styles"][1]["num_format"])
+		self.assertNotIn("font_color", styles["styles"][1])
+		self.assertNotIn("color", styles["styles"][1])
+		self.assertNotIn("[Red]", styles["styles"][1]["num_format"])
+		self.assertNotIn("[RED]", styles["styles"][1]["num_format"])
 
 		invoice_styles = analysis_mod._excel_accounting_styles(
 			{
