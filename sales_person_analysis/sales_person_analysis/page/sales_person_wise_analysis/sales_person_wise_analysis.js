@@ -26,6 +26,7 @@ class SalesPersonWiseAnalysis {
 			doctype: "Sales Invoice",
 			status: "All",
 			delivery_status: "All",
+			invoiced: 0,
 			group_by: "Customer",
 			sales_persons: [],
 			year: String(new Date().getFullYear()),
@@ -365,6 +366,13 @@ class SalesPersonWiseAnalysis {
 			const doctype = $(e.currentTarget).data("doctype");
 			if (doctype === this.state.doctype) return;
 			this.state.doctype = doctype;
+			this.state.invoiced = 0;
+			this.state.page = 1;
+			this.load_filter_options().then(() => this.schedule_refresh());
+		});
+
+		this.$root.on("change", ".spa-invoiced-flag", (e) => {
+			this.state.invoiced = e.currentTarget.checked ? 1 : 0;
 			this.state.page = 1;
 			this.load_filter_options().then(() => this.schedule_refresh());
 		});
@@ -629,6 +637,7 @@ class SalesPersonWiseAnalysis {
 					doctype: this.state.doctype,
 					status: this.state.status,
 					delivery_status: this.state.delivery_status,
+					invoiced: this.state.doctype === "Sales Order" ? cint(this.state.invoiced) : 0,
 				}
 			);
 			this.options.sales_persons = message.sales_persons || [];
@@ -792,7 +801,16 @@ class SalesPersonWiseAnalysis {
 			this.state.delivery_status,
 			"delivery"
 		);
-		this.$root.find(".spa-doctype-row").html(doctypes + payment + delivery);
+		const invoiced =
+			this.state.doctype === "Sales Order"
+				? `<span class="spa-filter-group"><label class="spa-check">
+					<input type="checkbox" class="spa-invoiced-flag" ${
+						cint(this.state.invoiced) ? "checked" : ""
+					}>
+					${__("Invoiced")}
+				</label></span>`
+				: "";
+		this.$root.find(".spa-doctype-row").html(doctypes + payment + delivery + invoiced);
 	}
 
 	choice_group(label, values, selected, attr) {
@@ -1004,6 +1022,7 @@ class SalesPersonWiseAnalysis {
 			doctype: this.state.doctype,
 			status: this.state.status,
 			delivery_status: this.state.delivery_status,
+			invoiced: this.state.doctype === "Sales Order" ? cint(this.state.invoiced) : 0,
 			group_by: this.state.group_by,
 			year: cint(this.state.year),
 			half: this.state.half,
@@ -2007,6 +2026,7 @@ class SalesPersonWiseAnalysis {
 			doctype: "Sales Invoice",
 			status: "All",
 			delivery_status: "All",
+			invoiced: 0,
 			group_by: "Customer",
 			sales_persons: [],
 			year: String(new Date().getFullYear()),

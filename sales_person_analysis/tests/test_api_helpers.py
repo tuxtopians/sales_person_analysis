@@ -456,7 +456,8 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("doc.per_delivered", where_sql)
 		self.assertIn("doc.advance_paid", where_sql)
 		self.assertIn("doc.skip_delivery_note", where_sql)
-		self.assertNotIn("doc.per_billed", where_sql)
+		self.assertIn("doc.per_billed", where_sql)
+		self.assertIn("doc.billing_status", where_sql)
 		self.assertIn("status = 'Closed'", where_sql)
 		self._explain_count("Sales Order", "transaction_date", where_sql, values)
 
@@ -590,6 +591,66 @@ class TestApiHelpers(UnitTestCase):
 		with self.assertRaises(Exception):
 			analysis_mod._validate_status("Cancelled")
 
+	def test_validate_invoiced(self):
+		self.assertEqual(analysis_mod._validate_invoiced(None), 0)
+		self.assertEqual(analysis_mod._validate_invoiced(0), 0)
+		self.assertEqual(analysis_mod._validate_invoiced("0"), 0)
+		self.assertEqual(analysis_mod._validate_invoiced(1), 1)
+		self.assertEqual(analysis_mod._validate_invoiced("1"), 1)
+		self.assertEqual(analysis_mod._validate_invoiced(True), 1)
+
+	def test_invoiced_conditions(self):
+		self.assertIsNone(analysis_mod._invoiced_condition("Sales Invoice", 0))
+		self.assertIsNone(analysis_mod._invoiced_condition("Sales Invoice", 1))
+
+		pending = analysis_mod._invoiced_condition("Sales Order", 0)
+		self.assertIn("NOT", pending)
+		self.assertIn("billing_status", pending)
+		self.assertIn("Fully Billed", pending)
+		self.assertIn("Closed", pending)
+		self.assertIn("per_billed", pending)
+
+		invoiced = analysis_mod._invoiced_condition("Sales Order", 1)
+		self.assertIn("Fully Billed", invoiced)
+		self.assertIn("per_billed", invoiced)
+		self.assertNotIn("NOT", invoiced)
+
+		meta = DOCTYPE_META["Sales Order"]
+		default, _values = analysis_mod._base_conditions(
+			"Sales Order", "Co", meta, year=2026, month_nums=None, weeks=[], sales_persons=[]
+		)
+		default_sql = " ".join(default)
+		self.assertIn("billing_status", default_sql)
+		self.assertIn("NOT", default_sql)
+
+		checked, _values = analysis_mod._base_conditions(
+			"Sales Order",
+			"Co",
+			meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			invoiced=1,
+		)
+		checked_sql = " ".join(checked)
+		self.assertIn("Fully Billed", checked_sql)
+		self.assertNotIn("NOT", checked_sql)
+
+		si_meta = DOCTYPE_META["Sales Invoice"]
+		si_conditions, _values = analysis_mod._base_conditions(
+			"Sales Invoice",
+			"Co",
+			si_meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			invoiced=1,
+		)
+		self.assertNotIn("billing_status", " ".join(si_conditions))
+		self.assertNotIn("per_billed", " ".join(si_conditions))
+
 	def test_base_conditions_so_no_is_return(self):
 		meta = DOCTYPE_META["Sales Order"]
 		conditions, _values = analysis_mod._base_conditions(
@@ -599,6 +660,7 @@ class TestApiHelpers(UnitTestCase):
 		self.assertNotIn("is_return", joined)
 		self.assertIn("transaction_date", joined)
 		self.assertNotIn("DAYOFWEEK", joined)
+		self.assertIn("billing_status", joined)
 
 	def test_get_company_prefers_user_default(self):
 		with (
