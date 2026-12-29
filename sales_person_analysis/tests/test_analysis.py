@@ -8,6 +8,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, flt, getdate, today
 
 from sales_person_analysis.api.analysis import (
+	_sales_order_amount_due_sql,
 	export_customer_wise_sales,
 	get_customer_wise_sales,
 	get_filter_options,
@@ -99,6 +100,17 @@ class TestAnalysisAPI(IntegrationTestCase):
 			self.assertEqual(opts["period"]["weeks"], [1, 2, 3, 4, 5, 6])
 			self.assertEqual(opts["period"]["week_start"], 1)
 			self.assertTrue(opts["period"].get("week_labels"))
+			self.assertEqual(opts["invoiced"], 0)
+
+	def test_filter_options_pending_delivery_for_both_doctypes(self):
+		"""Year list uses the same delivery predicate as the report query."""
+		if not self.company:
+			self.skipTest("No company configured")
+		for doctype in ("Sales Invoice", "Sales Order"):
+			opts = get_filter_options(doctype, status="Pending", delivery_status="Pending")
+			self.assertEqual(opts["status"], "Pending")
+			self.assertEqual(opts["delivery_status"], "Pending")
+			self.assertIn(getdate().year, opts["years"])
 
 	def test_get_period_options_whitelist(self):
 		opts = get_period_options(half="H1", quarter="Q3")
@@ -123,6 +135,7 @@ class TestAnalysisAPI(IntegrationTestCase):
 		self.assertEqual(result["customer_count"], 0)
 		self.assertEqual(result["doctype"], "Sales Invoice")
 		self.assertEqual(result["group_by"], "Customer")
+		self.assertEqual(result["invoiced"], 0)
 
 	def test_contradictory_period_empty(self):
 		if not self.company:
@@ -481,6 +494,1012 @@ class TestAnalysisAPI(IntegrationTestCase):
 			flt(delivered_order.base_grand_total) + flt(skip_order.base_grand_total),
 			places=2,
 		)
+
+	def test_sales_invoice_pending_delivery_filter_runs(self):
+		"""The reported Sales Invoice + delivery filter must not raise 1054.
+
+		Both the customer count query and an item-level grouping use the same
+		WHERE. Sales Order with the same filters still has to run.
+		"""
+		if not self.company:
+			self.skipTest("No company configured")
+		filters = {
+			"status": "Pending",
+			"delivery_status": "Pending",
+			"year": 2026,
+			"half": "All",
+			"quarter": "All",
+			"months": [],
+			"weeks": [],
+			"sales_persons": [],
+			"item_groups": [],
+			"page": 1,
+			"page_size": 20,
+		}
+		for doctype in ("Sales Invoice", "Sales Order"):
+			for group_by in ("Customer", "Item"):
+				result = get_customer_wise_sales({"doctype": doctype, "group_by": group_by, **filters})
+				self.assertEqual(result["doctype"], doctype)
+				self.assertEqual(result["status"], "Pending")
+				self.assertEqual(result["delivery_status"], "Pending")
+				self.assertEqual(result["group_by"], group_by)
+				self.assertIsInstance(result["rows"], list)
+				self.assertGreaterEqual(result["customer_count"], 0)
+				self.assertIn("payment_pending_total", result)
+				self.assertIn("delivery_pending_total", result)
+				for row in result["rows"]:
+					self.assertIn("payment_pending", row)
+					self.assertIn("delivery_pending", row)
+
+		delivered_filters = {
+			**filters,
+			"doctype": "Sales Invoice",
+			"group_by": "Customer",
+			"delivery_status": "Delivered",
+		}
+		delivered = get_customer_wise_sales(delivered_filters)
+		self.assertEqual(delivered["delivery_status"], "Delivered")
+		self.assertIsInstance(delivered["rows"], list)
+		self.assertIn("payment_pending_total", delivered)
+		self.assertNotIn("delivery_pending_total", delivered)
+		for row in delivered["rows"]:
+			self.assertIn("payment_pending", row)
+			self.assertNotIn("delivery_pending", row)
+
+	def test_pending_value_is_the_open_balance_not_the_document_total(self):
+		"""Payment Pending is what is still owed. Delivery Pending is what is still to ship."""
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "is_stock_item": 1, "has_variants": 0},
+			"name",
+		)
+		if not item:
+			self.skipTest("Need a stock Item")
+		sp = tu.ensure_sales_person("_SPA Pending Value")
+		posting_date = add_days(today(), -2)
+		invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			posting_date=posting_date,
+			qty=2,
+			rate=100,
+			sales_persons=[sp],
+		)
+		outstanding = flt(invoice.grand_total) / 2
+		frappe.db.set_value("Sales Invoice", invoice.name, "outstanding_amount", outstanding)
+		invoice_item = frappe.db.get_value("Sales Invoice Item", {"parent": invoice.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", invoice_item, "delivered_qty", 1)
+		invoice.reload()
+
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=2,
+			rate=80,
+			sales_persons=[sp],
+		)
+		# Half the line qty is still to ship. per_delivered stays 0 so the
+		# column has to use the line, not a percent of the order.
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{"delivery_status": "Partly Delivered", "per_delivered": 0, "skip_delivery_note": 0},
+		)
+		order_item = frappe.db.get_value("Sales Order Item", {"parent": order.name}, "name")
+		frappe.db.set_value("Sales Order Item", order_item, "delivered_qty", 1)
+		order.reload()
+
+		for name, doctype in ((invoice.name, "Sales Invoice"), (order.name, "Sales Order")):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def load(doctype, **extra):
+			return get_customer_wise_sales({"doctype": doctype, **filters, **extra})
+
+		def row_for(result):
+			return next(row for row in result["rows"] if row["customer"] == customer)
+
+		rate = flt(invoice.conversion_rate) or 1
+		expected_payment = outstanding * rate
+		expected_delivery = flt(invoice.base_grand_total) / 2
+		payment = load("Sales Invoice", status="Pending", delivery_status="All")
+		payment_row = row_for(payment)
+		self.assertAlmostEqual(payment_row["amount"], flt(invoice.base_grand_total), places=2)
+		self.assertAlmostEqual(payment_row["payment_pending"], expected_payment, places=2)
+		self.assertAlmostEqual(payment["payment_pending_total"], expected_payment, places=2)
+		self.assertNotIn("delivery_pending", payment_row)
+		self.assertNotIn("delivery_pending_total", payment)
+		self.assertLess(payment_row["payment_pending"], payment_row["amount"])
+
+		delivery = load("Sales Invoice", status="All", delivery_status="Pending")
+		delivery_row = row_for(delivery)
+		self.assertAlmostEqual(delivery_row["delivery_pending"], expected_delivery, places=2)
+		self.assertAlmostEqual(delivery["delivery_pending_total"], expected_delivery, places=2)
+		self.assertNotIn("payment_pending", delivery_row)
+		self.assertNotIn("payment_pending_total", delivery)
+
+		by_item = load("Sales Invoice", status="All", delivery_status="Pending", group_by="Item")
+		self.assertAlmostEqual(by_item["delivery_pending_total"], expected_delivery, places=2)
+
+		both = load("Sales Invoice", status="Pending", delivery_status="Pending")
+		both_row = row_for(both)
+		self.assertAlmostEqual(both_row["payment_pending"], expected_payment, places=2)
+		self.assertAlmostEqual(both_row["delivery_pending"], expected_delivery, places=2)
+
+		settled_view = load("Sales Invoice", status="All", delivery_status="All")
+		self.assertNotIn("payment_pending_total", settled_view)
+		self.assertNotIn("delivery_pending_total", settled_view)
+		self.assertNotIn("payment_pending", row_for(settled_view))
+		self.assertNotIn("delivery_pending", row_for(settled_view))
+
+		order_rate = flt(order.conversion_rate) or 1
+		order_due = (flt(order.rounded_total) or flt(order.grand_total)) * order_rate
+		order_delivery = flt(order.base_grand_total) / 2
+		order_payment = load("Sales Order", status="Pending", delivery_status="All")
+		order_payment_row = row_for(order_payment)
+		self.assertAlmostEqual(order_payment_row["payment_pending"], order_due, places=2)
+		self.assertNotIn("delivery_pending", order_payment_row)
+		order_ship = load("Sales Order", status="All", delivery_status="Pending")
+		self.assertAlmostEqual(row_for(order_ship)["delivery_pending"], order_delivery, places=2)
+		self.assertAlmostEqual(order_ship["delivery_pending_total"], order_delivery, places=2)
+
+	def test_delivery_pending_totals_only_undelivered_lines(self):
+		"""Delivered lines drop out. The column is the remaining lines' value."""
+		if not self.company:
+			self.skipTest("No company configured")
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "is_stock_item": 1, "has_variants": 0},
+			"name",
+		)
+		if not item:
+			self.skipTest("Need a stock Item")
+		sp = tu.ensure_sales_person("_SPA Undelivered Lines")
+		posting_date = add_days(today(), -2)
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=1,
+			rate=100000,
+			sales_persons=[sp],
+			extra_items=[{"item_code": item, "qty": 1, "rate": 30500}],
+		)
+		invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			posting_date=posting_date,
+			qty=1,
+			rate=80000,
+			sales_persons=[sp],
+			extra_items=[{"item_code": item, "qty": 1, "rate": 20000}],
+		)
+		order_lines = frappe.get_all(
+			"Sales Order Item",
+			filters={"parent": order.name},
+			fields=["name", "item_code", "qty"],
+			order_by="idx asc",
+		)
+		invoice_lines = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parent": invoice.name},
+			fields=["name", "item_code", "qty"],
+			order_by="idx asc",
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{"delivery_status": "Partly Delivered", "per_delivered": 50, "skip_delivery_note": 0},
+		)
+		frappe.db.set_value("Sales Order Item", order_lines[0].name, "delivered_qty", order_lines[0].qty)
+		frappe.db.set_value("Sales Invoice Item", invoice_lines[0].name, "delivered_qty", invoice_lines[0].qty)
+		order.reload()
+		invoice.reload()
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", order.name))
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", invoice.name))
+
+		def pending(doctype):
+			return get_customer_wise_sales(
+				{
+					"doctype": doctype,
+					"delivery_status": "Pending",
+					"year": getdate(posting_date).year,
+					"sales_persons": [sp],
+					"page": 1,
+					"page_size": 20,
+				}
+			)
+
+		def open_line_value(doc, row_name: str) -> float:
+			item_doctype = "Sales Invoice Item" if doc.doctype == "Sales Invoice" else "Sales Order Item"
+			net = frappe.db.get_value(item_doctype, row_name, "base_net_amount")
+			return inclusive_line_amount(
+				net,
+				tu.customer_tax_amount(doc.name, doc.doctype, row_name),
+				doc.base_net_total,
+				tu.customer_tax_amount(doc.name, doc.doctype),
+				doc.base_grand_total,
+			)
+
+		order_result = pending("Sales Order")
+		order_row = next(row for row in order_result["rows"] if row["customer"] == customer)
+		open_order_line = open_line_value(order, order_lines[1].name)
+		self.assertAlmostEqual(order_row["delivery_pending"], open_order_line, places=2)
+		self.assertLess(order_row["delivery_pending"], flt(order.base_grand_total))
+		self.assertNotAlmostEqual(order_row["delivery_pending"], flt(order.base_grand_total) / 2, places=2)
+
+		invoice_result = pending("Sales Invoice")
+		invoice_row = next(row for row in invoice_result["rows"] if row["customer"] == customer)
+		open_invoice_line = open_line_value(invoice, invoice_lines[1].name)
+		self.assertAlmostEqual(invoice_row["delivery_pending"], open_invoice_line, places=2)
+		self.assertLess(invoice_row["delivery_pending"], flt(invoice.base_grand_total))
+
+	def test_sales_order_delivery_pending_keeps_full_total_when_nothing_is_delivered(self):
+		"""A pending non-stock order line with nothing delivered keeps its line value.
+
+		Bundles and non-stock rows are still order lines. delivered_qty at 0
+		means the whole line is still to ship.
+		"""
+		if not self.company:
+			self.skipTest("No company configured")
+		_item, customer = self._require_setup()
+		item = "_SPA Nonstock Pending"
+		if not frappe.db.exists("Item", item):
+			item_group = frappe.db.get_value("Item Group", {"is_group": 0}, "name") or "All Item Groups"
+			frappe.get_doc(
+				{
+					"doctype": "Item",
+					"item_code": item,
+					"item_name": item,
+					"item_group": item_group,
+					"stock_uom": "Nos",
+					"is_stock_item": 0,
+					"is_sales_item": 1,
+				}
+			).insert(ignore_permissions=True)
+		sp = tu.ensure_sales_person("_SPA Pending Undelivered")
+		posting_date = add_days(today(), -2)
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=1,
+			rate=130500,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{
+				"status": "To Deliver and Bill",
+				"delivery_status": "Not Delivered",
+				"per_delivered": 0,
+				"skip_delivery_note": 0,
+			},
+		)
+		order.reload()
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", order.name))
+
+		result = get_customer_wise_sales(
+			{
+				"doctype": "Sales Order",
+				"status": "All",
+				"delivery_status": "Pending",
+				"year": getdate(posting_date).year,
+				"sales_persons": [sp],
+				"page": 1,
+				"page_size": 20,
+			}
+		)
+		row = next(row for row in result["rows"] if row["customer"] == customer)
+		self.assertAlmostEqual(row["amount"], flt(order.base_grand_total), places=2)
+		self.assertAlmostEqual(row["delivery_pending"], flt(order.base_grand_total), places=2)
+		self.assertGreater(row["delivery_pending"], 0)
+		self.assertAlmostEqual(result["delivery_pending_total"], flt(order.base_grand_total), places=2)
+
+	def test_sales_order_delivery_pending_falls_back_when_line_qty_looks_complete(self):
+		"""Pending orders whose lines already have delivered_qty = qty must not show 0.
+
+		Grouped by order, matching the desk report. per_delivered stays 0, so
+		the undelivered share of the order total is the full sales amount.
+		"""
+		if not self.company:
+			self.skipTest("No company configured")
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "has_variants": 0},
+			"name",
+		)
+		if not item:
+			self.skipTest("Need a sales Item")
+		sp = tu.ensure_sales_person("_SPA Pending Qty Covered")
+		posting_date = add_days(today(), -2)
+		order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item,
+			transaction_date=posting_date,
+			qty=1,
+			rate=130500,
+			sales_persons=[sp],
+		)
+		line = frappe.db.get_value("Sales Order Item", {"parent": order.name}, "name")
+		qty = frappe.db.get_value("Sales Order Item", line, "qty")
+		frappe.db.set_value("Sales Order Item", line, "delivered_qty", qty)
+		frappe.db.set_value(
+			"Sales Order",
+			order.name,
+			{
+				"status": "To Deliver and Bill",
+				"delivery_status": "Not Delivered",
+				"per_delivered": 0,
+				"skip_delivery_note": 0,
+			},
+		)
+		order.reload()
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", order.name))
+
+		result = get_customer_wise_sales(
+			{
+				"doctype": "Sales Order",
+				"status": "All",
+				"delivery_status": "Pending",
+				"group_by": "Invoice",
+				"year": getdate(posting_date).year,
+				"sales_persons": [sp],
+				"page": 1,
+				"page_size": 20,
+			}
+		)
+		row = next(row for row in result["rows"] if row.get("invoice") == order.name)
+		self.assertAlmostEqual(row["amount"], flt(order.base_grand_total), places=2)
+		self.assertAlmostEqual(row["delivery_pending"], flt(order.base_grand_total), places=2)
+		self.assertGreater(row["delivery_pending"], 0)
+
+	def test_delivery_pending_excludes_closed_orders_and_completed_invoices(self):
+		"""Closed orders and invoices whose goods already shipped are not Pending."""
+		_item, customer = self._require_setup()
+		item = frappe.db.get_value(
+			"Item",
+			{"disabled": 0, "is_sales_item": 1, "is_stock_item": 1, "has_variants": 0},
+			["name", "item_group"],
+			as_dict=True,
+		)
+		if not item:
+			self.skipTest("Need a stock Item")
+		sp = tu.ensure_sales_person("_SPA Cov Delivery Closed")
+		posting_date = add_days(today(), -2)
+
+		closed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[sp],
+		)
+		# Close stops remaining fulfilment. ERPNext leaves delivery_status as
+		# Not Delivered when per_delivered is still 0.
+		frappe.db.set_value(
+			"Sales Order",
+			closed_order.name,
+			{
+				"status": "Closed",
+				"delivery_status": "Not Delivered",
+				"per_delivered": 0,
+				"skip_delivery_note": 0,
+			},
+		)
+
+		billed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			billed_order.name,
+			{
+				"status": "To Bill",
+				"delivery_status": "Fully Delivered",
+				"per_delivered": 100,
+				"skip_delivery_note": 0,
+			},
+		)
+
+		open_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=55,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			open_order.name,
+			{"status": "To Deliver and Bill", "delivery_status": "Not Delivered", "per_delivered": 0},
+		)
+
+		delivered_via_order = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=40,
+			sales_persons=[sp],
+		)
+		linked_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=40,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			linked_order.name,
+			{"delivery_status": "Fully Delivered", "per_delivered": 100, "status": "Completed"},
+		)
+		so_item = frappe.db.get_value("Sales Order Item", {"parent": linked_order.name}, "name")
+		si_item = frappe.db.get_value("Sales Invoice Item", {"parent": delivered_via_order.name}, "name")
+		frappe.db.set_value(
+			"Sales Invoice Item",
+			si_item,
+			{"sales_order": linked_order.name, "so_detail": so_item, "delivered_qty": 0, "dn_detail": ""},
+		)
+		frappe.db.set_value("Sales Order Item", so_item, "delivered_qty", 1)
+
+		still_pending_invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=30,
+			sales_persons=[sp],
+		)
+
+		for name, doctype in (
+			(closed_order.name, "Sales Order"),
+			(billed_order.name, "Sales Order"),
+			(open_order.name, "Sales Order"),
+			(linked_order.name, "Sales Order"),
+			(delivered_via_order.name, "Sales Invoice"),
+			(still_pending_invoice.name, "Sales Invoice"),
+		):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amount(doctype, delivery_status):
+			result = get_customer_wise_sales(
+				{"doctype": doctype, "delivery_status": delivery_status, **filters}
+			)
+			return flt(tu.amount_for_customer(result, customer) or 0)
+
+		self.assertAlmostEqual(amount("Sales Order", "Pending"), flt(open_order.base_grand_total), places=2)
+		self.assertAlmostEqual(
+			amount("Sales Order", "Delivered"),
+			flt(closed_order.base_grand_total)
+			+ flt(billed_order.base_grand_total)
+			+ flt(linked_order.base_grand_total),
+			places=2,
+		)
+
+		self.assertAlmostEqual(
+			amount("Sales Invoice", "Pending"),
+			flt(still_pending_invoice.base_grand_total),
+			places=2,
+		)
+		self.assertAlmostEqual(
+			amount("Sales Invoice", "Delivered"),
+			flt(delivered_via_order.base_grand_total),
+			places=2,
+		)
+
+	def test_invoiced_flag_splits_sales_orders(self):
+		item, customer = self._require_setup()
+		sp = tu.ensure_sales_person("_SPA Cov Invoiced")
+		posting_date = add_days(today(), -2)
+
+		open_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			open_order.name,
+			{"billing_status": "Not Billed", "per_billed": 0},
+		)
+		partly_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=60,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			partly_order.name,
+			{"billing_status": "Partly Billed", "per_billed": 40},
+		)
+		invoiced_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=45,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			invoiced_order.name,
+			{"billing_status": "Fully Billed", "per_billed": 100},
+		)
+		closed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=20,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value(
+			"Sales Order",
+			closed_order.name,
+			{"billing_status": "Closed", "per_billed": 0},
+		)
+		covering_invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=30,
+			sales_persons=[sp],
+		)
+
+		for name, doctype in (
+			(open_order.name, "Sales Order"),
+			(partly_order.name, "Sales Order"),
+			(invoiced_order.name, "Sales Order"),
+			(closed_order.name, "Sales Order"),
+			(covering_invoice.name, "Sales Invoice"),
+		):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amount(doctype, invoiced=None):
+			payload = {"doctype": doctype, **filters}
+			if invoiced is not None:
+				payload["invoiced"] = invoiced
+			result = get_customer_wise_sales(payload)
+			if doctype == "Sales Order":
+				self.assertEqual(result["invoiced"], 0 if invoiced in (None, 0) else 1)
+			return flt(tu.amount_for_customer(result, customer) or 0)
+
+		pending = flt(open_order.base_grand_total) + flt(partly_order.base_grand_total)
+		invoiced = flt(invoiced_order.base_grand_total) + flt(closed_order.base_grand_total)
+		self.assertAlmostEqual(amount("Sales Order"), pending, places=2)
+		self.assertAlmostEqual(amount("Sales Order", 0), pending, places=2)
+		self.assertAlmostEqual(amount("Sales Order", 1), invoiced, places=2)
+		self.assertAlmostEqual(amount("Sales Invoice", 1), flt(covering_invoice.base_grand_total), places=2)
+		self.assertAlmostEqual(amount("Sales Invoice", 0), flt(covering_invoice.base_grand_total), places=2)
+
+	def test_payment_pending_excludes_closed_orders_and_credit_notes(self):
+		"""Closed orders and settled orders with a return are not Payment Pending."""
+		item, customer = self._require_setup()
+		sp = tu.ensure_sales_person("_SPA Cov Payment Closed Return")
+		posting_date = add_days(today(), -2)
+
+		closed_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=90,
+			sales_persons=[sp],
+		)
+		frappe.db.set_value("Sales Order", closed_order.name, "status", "Closed")
+
+		returned_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+		)
+		settled_invoice = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=70,
+			sales_persons=[sp],
+		)
+		invoice_item = frappe.db.get_value("Sales Invoice Item", {"parent": settled_invoice.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", invoice_item, "sales_order", returned_order.name)
+		# Return after the invoice is linked so the credit note copies sales_order.
+		# Settled outstanding plus a negative credit-note total used to make the
+		# order look unpaid.
+		frappe.db.set_value("Sales Invoice", settled_invoice.name, "outstanding_amount", 0)
+		credit = tu.make_return_against(
+			settled_invoice.name,
+			posting_date=posting_date,
+			sales_persons=[sp],
+		)
+		credit_item = frappe.db.get_value("Sales Invoice Item", {"parent": credit.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", credit_item, "sales_order", returned_order.name)
+		frappe.db.set_value("Sales Invoice", settled_invoice.name, "outstanding_amount", 0)
+		frappe.db.set_value("Sales Invoice", credit.name, "outstanding_amount", 0)
+
+		open_order = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=posting_date,
+			qty=1,
+			rate=55,
+			sales_persons=[sp],
+		)
+
+		for name, doctype in (
+			(closed_order.name, "Sales Order"),
+			(returned_order.name, "Sales Order"),
+			(open_order.name, "Sales Order"),
+			(settled_invoice.name, "Sales Invoice"),
+			(credit.name, "Sales Invoice"),
+		):
+			self.addCleanup(lambda n=name, dt=doctype: tu.cancel_and_delete(dt, n))
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amount(doctype, status):
+			result = get_customer_wise_sales({"doctype": doctype, "status": status, **filters})
+			return flt(tu.amount_for_customer(result, customer) or 0)
+
+		returned_net = flt(returned_order.base_grand_total) + flt(credit.base_grand_total)
+		self.assertAlmostEqual(amount("Sales Order", "Pending"), flt(open_order.base_grand_total), places=2)
+		self.assertAlmostEqual(
+			amount("Sales Order", "Paid"),
+			flt(closed_order.base_grand_total) + returned_net,
+			places=2,
+		)
+		self.assertAlmostEqual(
+			amount("Sales Order", "All"),
+			flt(open_order.base_grand_total) + flt(closed_order.base_grand_total) + returned_net,
+			places=2,
+		)
+		# Credit notes stay Paid in Sales Invoice mode; they must not drag
+		# the linked order back into Pending.
+		self.assertAlmostEqual(amount("Sales Invoice", "Pending"), 0, places=2)
+		self.assertAlmostEqual(
+			amount("Sales Invoice", "Paid"),
+			flt(settled_invoice.base_grand_total) + flt(credit.base_grand_total),
+			places=2,
+		)
+
+	def test_allocated_order_advance_is_counted_once(self):
+		"""An advance allocated to an invoice is not added again from advance_paid.
+
+		Fully allocated, partly allocated, unbilled advance, and a partly paid
+		order whose advance would have pushed the old sum over the total.
+		"""
+		item, _shared = self._require_setup()
+		sp = tu.ensure_sales_person("_SPA Cov Advance Once")
+		posting_date = add_days(today(), -2)
+
+		def payable(order) -> float:
+			rounded = flt(order.rounded_total)
+			return flt(order.grand_total) if rounded == 0 else rounded
+
+		def order_due(order_name: str) -> float:
+			row = frappe.db.sql(
+				f"""
+				SELECT {_sales_order_amount_due_sql("so")}
+				FROM `tabSales Order` so
+				WHERE so.name = %s
+				""",
+				order_name,
+			)
+			return flt(row[0][0])
+
+		def make_order(customer_label: str, rate: float):
+			customer = tu.ensure_customer(customer_label)
+			order = tu.make_so(
+				company_name=self.company,
+				customer=customer,
+				item=item.name,
+				transaction_date=posting_date,
+				qty=1,
+				rate=rate,
+				sales_persons=[sp],
+			)
+			self.addCleanup(lambda n=order.name: tu.cancel_and_delete("Sales Order", n))
+			total = payable(order)
+			self.assertGreaterEqual(total, 1)
+			return customer, order, total
+
+		def make_linked_invoice(customer: str, order, total: float):
+			invoice = tu.make_si(
+				company_name=self.company,
+				customer=customer,
+				item=item.name,
+				posting_date=posting_date,
+				qty=1,
+				rate=flt(order.items[0].rate) or 1,
+				sales_persons=[sp],
+			)
+			self.addCleanup(lambda n=invoice.name: tu.cancel_and_delete("Sales Invoice", n))
+			# Drop advances before cancel so a fake payment is not reconciled.
+			self.addCleanup(lambda n=invoice.name: frappe.db.delete("Sales Invoice Advance", {"parent": n}))
+			invoice_item = frappe.db.get_value("Sales Invoice Item", {"parent": invoice.name}, "name")
+			frappe.db.set_value("Sales Invoice Item", invoice_item, "sales_order", order.name)
+			# Keep the payment math on the order total. Tax can make the invoice
+			# total differ, which would hide whether the advance was counted once.
+			frappe.db.set_value("Sales Invoice", invoice.name, "grand_total", total)
+			return invoice
+
+		def insert_row(doctype: str, fields: dict) -> str:
+			name = frappe.generate_hash(length=10)
+			columns = [
+				"name",
+				"creation",
+				"modified",
+				"modified_by",
+				"owner",
+				"docstatus",
+				*fields.keys(),
+			]
+			values = [
+				name,
+				frappe.utils.now(),
+				frappe.utils.now(),
+				frappe.session.user,
+				frappe.session.user,
+				1,
+				*fields.values(),
+			]
+			holders = ", ".join(["%s"] * len(values))
+			col_sql = ", ".join(f"`{column}`" for column in columns)
+			frappe.db.sql(
+				f"INSERT INTO `tab{doctype}` ({col_sql}) VALUES ({holders})",
+				tuple(values),
+			)
+			self.addCleanup(lambda n=name, dt=doctype: frappe.db.delete(dt, {"name": n}))
+			return name
+
+		def payment_against_order(order_name: str, *, voucher: str, allocated: float) -> str:
+			"""Submitted payment whose reference still names this Sales Order."""
+			return insert_row(
+				"Payment Entry Reference",
+				{
+					"parent": voucher,
+					"parentfield": "references",
+					"parenttype": "Payment Entry",
+					"idx": 1,
+					"reference_doctype": "Sales Order",
+					"reference_name": order_name,
+					"allocated_amount": allocated,
+				},
+			)
+
+		def payment_allocated_to_invoice(order_name: str, invoice_name: str, voucher: str, allocated: float):
+			insert_row(
+				"Payment Entry Reference",
+				{
+					"parent": voucher,
+					"parentfield": "references",
+					"parenttype": "Payment Entry",
+					"idx": 1,
+					"reference_doctype": "Sales Invoice",
+					"reference_name": invoice_name,
+					"allocated_amount": allocated,
+					"advance_voucher_type": "Sales Order",
+					"advance_voucher_no": order_name,
+				},
+			)
+
+		def advance_row(invoice_name: str, reference_type: str, reference_name: str, allocated: float):
+			insert_row(
+				"Sales Invoice Advance",
+				{
+					"parent": invoice_name,
+					"parentfield": "advances",
+					"parenttype": "Sales Invoice",
+					"idx": 1,
+					"reference_type": reference_type,
+					"reference_name": reference_name,
+					"advance_amount": allocated,
+					"allocated_amount": allocated,
+				},
+			)
+
+		full_customer, full_order, full_total = make_order("_SPA Adv Full", 500)
+		full_invoice = make_linked_invoice(full_customer, full_order, full_total)
+		frappe.db.set_value("Sales Order", full_order.name, "advance_paid", full_total)
+		frappe.db.set_value("Sales Invoice", full_invoice.name, "outstanding_amount", 0)
+		full_payment = insert_row(
+			"Payment Entry",
+			{"payment_type": "Receive", "posting_date": posting_date, "party": full_customer},
+		)
+		payment_allocated_to_invoice(full_order.name, full_invoice.name, full_payment, full_total)
+		advance_row(full_invoice.name, "Payment Entry", full_payment, full_total)
+
+		part_customer, part_order, part_total = make_order("_SPA Adv Partial", 400)
+		part_invoice = make_linked_invoice(part_customer, part_order, part_total)
+		part_advance = flt(part_total * 0.4, 2)
+		part_allocated = flt(part_advance / 2, 2)
+		part_other = flt(part_advance / 4, 2)
+		part_outstanding = flt(part_total - part_allocated - part_other, 2)
+		self.assertGreater(part_outstanding, 0)
+		frappe.db.set_value("Sales Order", part_order.name, "advance_paid", part_advance)
+		frappe.db.set_value("Sales Invoice", part_invoice.name, "outstanding_amount", part_outstanding)
+		part_journal = insert_row("Journal Entry", {"posting_date": posting_date, "voucher_type": "Journal Entry"})
+		insert_row(
+			"Journal Entry Account",
+			{
+				"parent": part_journal,
+				"parentfield": "accounts",
+				"parenttype": "Journal Entry",
+				"idx": 1,
+				"reference_type": "Sales Order",
+				"reference_name": part_order.name,
+			},
+		)
+		insert_row(
+			"Journal Entry Account",
+			{
+				"parent": part_journal,
+				"parentfield": "accounts",
+				"parenttype": "Journal Entry",
+				"idx": 2,
+				"reference_type": "Sales Invoice",
+				"reference_name": part_invoice.name,
+				"advance_voucher_type": "Sales Order",
+				"advance_voucher_no": part_order.name,
+			},
+		)
+		advance_row(part_invoice.name, "Journal Entry", part_journal, part_allocated)
+		other_payment = insert_row(
+			"Payment Entry",
+			{"payment_type": "Receive", "posting_date": posting_date, "party": part_customer},
+		)
+		insert_row(
+			"Payment Entry Reference",
+			{
+				"parent": other_payment,
+				"parentfield": "references",
+				"parenttype": "Payment Entry",
+				"idx": 1,
+				"reference_doctype": "Sales Invoice",
+				"reference_name": part_invoice.name,
+				"allocated_amount": part_other,
+			},
+		)
+		advance_row(part_invoice.name, "Payment Entry", other_payment, part_other)
+
+		open_customer, open_order, open_total = make_order("_SPA Adv Unbilled", 300)
+		open_advance = flt(open_total * 0.25, 2)
+		self.assertGreater(open_total - open_advance, 0)
+		frappe.db.set_value("Sales Order", open_order.name, "advance_paid", open_advance)
+
+		short_customer, short_order, short_total = make_order("_SPA Adv Partly Paid", 200)
+		short_invoice = make_linked_invoice(short_customer, short_order, short_total)
+		short_advance = flt(short_total * 0.6, 2)
+		if short_advance * 2 < short_total:
+			short_advance = flt(short_advance + 0.01, 2)
+		short_outstanding = flt(short_total - short_advance, 2)
+		self.assertGreater(short_outstanding, 0)
+		self.assertLess(short_advance, short_total)
+		# Old rule: advance_paid plus invoice collections covers the order.
+		self.assertLessEqual(short_total - (short_advance + (short_total - short_outstanding)), 0)
+		frappe.db.set_value("Sales Order", short_order.name, "advance_paid", short_advance)
+		frappe.db.set_value("Sales Invoice", short_invoice.name, "outstanding_amount", short_outstanding)
+		short_payment = insert_row(
+			"Payment Entry",
+			{"payment_type": "Receive", "posting_date": posting_date, "party": short_customer},
+		)
+		payment_against_order(short_order.name, voucher=short_payment, allocated=short_advance)
+		advance_row(short_invoice.name, "Payment Entry", short_payment, short_advance)
+
+		self.assertAlmostEqual(order_due(full_order.name), 0, places=2)
+		self.assertAlmostEqual(
+			order_due(part_order.name),
+			part_total - part_advance - part_other,
+			places=2,
+		)
+		self.assertAlmostEqual(order_due(open_order.name), open_total - open_advance, places=2)
+		self.assertAlmostEqual(order_due(short_order.name), short_outstanding, places=2)
+
+		filters = {
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+		}
+
+		def amounts(status: str) -> dict:
+			result = get_customer_wise_sales({"doctype": "Sales Order", "status": status, **filters})
+			self.assertEqual(result["status"], status)
+			return {row["customer"]: flt(row["amount"]) for row in result["rows"]}
+
+		paid = amounts("Paid")
+		pending = amounts("Pending")
+		everyone = amounts("All")
+
+		orders = {
+			full_customer: full_order,
+			part_customer: part_order,
+			open_customer: open_order,
+			short_customer: short_order,
+		}
+		self.assertAlmostEqual(paid[full_customer], flt(full_order.base_grand_total), places=2)
+		self.assertNotIn(full_customer, pending)
+		for customer in (part_customer, open_customer, short_customer):
+			self.assertNotIn(customer, paid)
+			self.assertAlmostEqual(pending[customer], flt(orders[customer].base_grand_total), places=2)
+		for customer, order in orders.items():
+			self.assertAlmostEqual(everyone[customer], flt(order.base_grand_total), places=2)
+			self.assertAlmostEqual(
+				flt(paid.get(customer, 0)) + flt(pending.get(customer, 0)),
+				everyone[customer],
+				places=2,
+			)
 
 	def test_pending_excludes_cancelled(self):
 		item, customer = self._require_setup()
@@ -1118,3 +2137,72 @@ class TestAnalysisAPI(IntegrationTestCase):
 			flt(filtered["rows"][0]["amount"]), _expected_item_amount(si, item.name), places=2
 		)
 		self.assertLess(flt(filtered["rows"][0]["amount"]), flt(si.base_grand_total))
+
+	def test_customer_filter_limits_invoices(self):
+		item, _shared = self._require_setup()
+		customer_a = tu.ensure_customer("_SPA Drill A")
+		customer_b = tu.ensure_customer("_SPA Drill B")
+		sp = tu.ensure_sales_person("_SPA Cov Drill")
+		posting_date = today()
+		si_a1 = tu.make_si(
+			company_name=self.company,
+			customer=customer_a,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=100,
+			sales_persons=[sp],
+		)
+		si_a2 = tu.make_si(
+			company_name=self.company,
+			customer=customer_a,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=50,
+			sales_persons=[sp],
+		)
+		si_b = tu.make_si(
+			company_name=self.company,
+			customer=customer_b,
+			item=item.name,
+			posting_date=posting_date,
+			qty=1,
+			rate=200,
+			sales_persons=[sp],
+		)
+		for name in (si_a1.name, si_a2.name, si_b.name):
+			self.addCleanup(lambda n=name: tu.cancel_and_delete("Sales Invoice", n))
+
+		filters = {
+			"doctype": "Sales Invoice",
+			"year": getdate(posting_date).year,
+			"sales_persons": [sp],
+			"page": 1,
+			"page_size": 50,
+			"group_by": "Invoice",
+			"customers": [customer_a],
+		}
+		result = get_customer_wise_sales(filters)
+		self.assertEqual(result["group_by"], "Invoice")
+		self.assertEqual(result["customers"], [customer_a])
+		self.assertEqual(result["customer_count"], 2)
+		invoices = {row["invoice"] for row in result["rows"]}
+		self.assertEqual(invoices, {si_a1.name, si_a2.name})
+		self.assertTrue(all(row["customer"] == customer_a for row in result["rows"]))
+		self.assertAlmostEqual(
+			flt(result["grand_total"]),
+			flt(si_a1.base_grand_total) + flt(si_a2.base_grand_total),
+			places=2,
+		)
+
+		singular = dict(filters)
+		singular.pop("customers")
+		singular["customer"] = customer_a
+		from_singular = get_customer_wise_sales(singular)
+		self.assertEqual({row["invoice"] for row in from_singular["rows"]}, invoices)
+
+		unfiltered = get_customer_wise_sales({**filters, "customers": [], "group_by": "Customer"})
+		customers = {row["customer"] for row in unfiltered["rows"]}
+		self.assertIn(customer_a, customers)
+		self.assertIn(customer_b, customers)

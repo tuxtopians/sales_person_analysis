@@ -312,6 +312,7 @@ def make_so(
 	qty: float = 1,
 	rate: float = 100,
 	sales_persons: list[str] | None = None,
+	extra_items: list[dict] | None = None,
 	submit: bool = True,
 ):
 	from unittest.mock import patch
@@ -322,6 +323,10 @@ def make_so(
 	so.transaction_date = transaction_date
 	so.delivery_date = transaction_date
 	so.append("items", {"item_code": item, "qty": qty, "rate": rate, "delivery_date": transaction_date})
+	for row in extra_items or []:
+		line = dict(row)
+		line.setdefault("delivery_date", transaction_date)
+		so.append("items", line)
 	if sales_persons:
 		pct = flt(100 / len(sales_persons))
 		for sp in sales_persons:
@@ -353,3 +358,40 @@ def cancel_and_delete(doctype: str, name: str):
 def amount_for_customer(result: dict, customer: str) -> float | None:
 	row = next((r for r in result.get("rows") or [] if r["customer"] == customer), None)
 	return None if row is None else flt(row["amount"])
+
+
+def fiscal_year_on(posting_date: str) -> str | None:
+	"""Fiscal Year name covering posting_date, or None when the site has none."""
+	try:
+		from erpnext.accounts.utils import get_fiscal_year
+
+		return get_fiscal_year(posting_date)[0]
+	except Exception:
+		return None
+
+
+def ensure_monthly_distribution(name: str, fiscal_year: str, percents: dict | None = None):
+	"""Monthly Distribution with 1/12 per month, or explicit month-name percents."""
+	existing = frappe.db.get_value("Monthly Distribution", {"distribution_id": name}, "name")
+	if existing:
+		return existing
+	doc = frappe.new_doc("Monthly Distribution")
+	doc.distribution_id = name
+	doc.fiscal_year = fiscal_year
+	doc.get_months()
+	if percents:
+		for row in doc.percentages:
+			if row.month in percents:
+				row.percentage_allocation = percents[row.month]
+	doc.insert(ignore_permissions=True)
+	return doc.name
+
+
+def set_sales_person_targets(sales_person: str, rows: list[dict]):
+	"""Replace Target Detail rows on a Sales Person."""
+	doc = frappe.get_doc("Sales Person", sales_person)
+	doc.targets = []
+	for row in rows:
+		doc.append("targets", row)
+	doc.save(ignore_permissions=True)
+	return doc

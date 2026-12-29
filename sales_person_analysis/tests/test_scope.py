@@ -17,6 +17,7 @@ from frappe.tests import IntegrationTestCase, UnitTestCase
 from frappe.utils import flt, getdate, today
 
 from sales_person_analysis.api.analysis import get_customer_wise_sales, get_filter_options
+from sales_person_analysis.api.summary import get_sales_person_summary
 from sales_person_analysis.api.scope import SCOPE_OWN, SCOPE_SEE_ALL, SCOPE_TEAM, resolve_scope
 from sales_person_analysis.install import (
 	SETTINGS_DOCTYPE,
@@ -306,6 +307,9 @@ class TestSalesPersonScope(IntegrationTestCase):
 		with self._as(self.scope_user, ["Sales User"]):
 			self.assertAlmostEqual(self._amount(), self.own_total, places=2)
 			self.assertAlmostEqual(self._amount(sales_persons=[self.parent_sp]), self.own_total, places=2)
+			summary = get_sales_person_summary(self._filters())
+			self.assertAlmostEqual(flt(summary["actual"]), self.own_total, places=2)
+			self.assertEqual(summary["view"], "person")
 			options = get_filter_options("Sales Invoice")
 		self.assertEqual(options["sales_persons"], [self.parent_sp])
 		self.assertEqual(options["restriction"]["scope"], "own")

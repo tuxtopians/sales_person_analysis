@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import frappe
 from frappe.modules.import_file import import_file_by_path
-from frappe.utils import cint
+from frappe.utils import cint, now
 
 from sales_person_analysis.constants import (
 	AFTER_LINKS,
@@ -65,6 +65,9 @@ def sync_page():
 		+ "/sales_person_analysis/page/sales_person_wise_analysis/sales_person_wise_analysis.json"
 	)
 	import_file_by_path(page_path, force=True)
+	# Desk caches Page JS/CSS in localStorage until boot.page_info.modified changes.
+	if frappe.db.exists("Page", PAGE_NAME):
+		frappe.db.set_value("Page", PAGE_NAME, "modified", now(), update_modified=False)
 	frappe.clear_cache()
 
 

@@ -3,6 +3,7 @@
 
 from unittest.mock import patch
 
+import frappe
 from frappe.tests import UnitTestCase
 from frappe.utils import flt
 
@@ -28,6 +29,16 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(analysis_mod._parse_names('["A","B"]'), ["A", "B"])
 		self.assertEqual(analysis_mod._parse_names(["A", "", " B "]), ["A", "B"])
 		self.assertEqual(analysis_mod._parse_names(123), [])
+
+	def test_parse_customers(self):
+		self.assertEqual(analysis_mod._parse_customers({}), [])
+		self.assertEqual(analysis_mod._parse_customers({"customers": ["C1", "C2"]}), ["C1", "C2"])
+		self.assertEqual(analysis_mod._parse_customers({"customer": "C1"}), ["C1"])
+		self.assertEqual(analysis_mod._parse_customers({"customers": "C1"}), ["C1"])
+		self.assertEqual(
+			analysis_mod._parse_customers({"customers": ["C1"], "customer": "C2"}),
+			["C1"],
+		)
 
 	def test_doctype_meta(self):
 		self.assertEqual(DOCTYPE_META["Sales Invoice"]["date_field"], "posting_date")
@@ -76,6 +87,14 @@ class TestApiHelpers(UnitTestCase):
 		)
 		self.assertEqual(rows[0]["customer_name"], "Cust One")
 		self.assertEqual(flt(rows[0]["amount"]), 10.5)
+		self.assertNotIn("payment_pending", rows[0])
+		self.assertNotIn("delivery_pending", rows[0])
+		pending_rows = analysis_mod._format_rows(
+			[frappe_dict(customer="C1", customer_name="Cust One", amount=10.5, payment_pending=4)],
+			"Customer",
+		)
+		self.assertEqual(flt(pending_rows[0]["payment_pending"]), 4)
+		self.assertNotIn("delivery_pending", pending_rows[0])
 		self.assertEqual(rows[1]["customer_name"], "C2")
 		self.assertEqual(flt(rows[1]["amount"]), 0.0)
 
@@ -86,6 +105,24 @@ class TestApiHelpers(UnitTestCase):
 		)
 		self.assertEqual(invoice_rows[0]["invoice"], "SINV-1")
 		self.assertEqual(invoice_rows[0]["customer_name"], "Alpha")
+		self.assertEqual(invoice_rows[0]["is_return"], 0)
+		self.assertNotIn("return_against", invoice_rows[0])
+		return_rows = analysis_mod._format_rows(
+			[
+				frappe_dict(
+					invoice="CN-1",
+					customer="C1",
+					customer_name="Alpha",
+					amount=-5,
+					is_return=1,
+					return_against="SINV-1",
+				)
+			],
+			"Invoice",
+		)
+		self.assertEqual(return_rows[0]["is_return"], 1)
+		self.assertEqual(return_rows[0]["return_against"], "SINV-1")
+		self.assertLess(flt(return_rows[0]["amount"]), 0)
 		item_rows = analysis_mod._format_rows([frappe_dict(item="ITEM-1", item_name=None, amount=8)], "Item")
 		self.assertEqual(item_rows[0]["item"], "ITEM-1")
 		self.assertEqual(item_rows[0]["item_name"], "ITEM-1")
@@ -159,6 +196,24 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(invoice_rows[-1][0], "Grand Total (incl. VAT)")
 		self.assertEqual(flt(invoice_rows[-1][-1]), 10.0)
 
+		return_rows = analysis_mod._excel_rows(
+			{
+				"group_by": "Invoice",
+				"doctype": "Sales Invoice",
+				"rows": [
+					{
+						"invoice": "CN-1",
+						"customer_name": "Alpha",
+						"amount": -5,
+						"is_return": 1,
+					}
+				],
+				"grand_total": -5,
+			}
+		)
+		self.assertIn("Return", return_rows[1][0])
+		self.assertEqual(flt(return_rows[1][2]), -5.0)
+
 		order_rows = analysis_mod._excel_rows(
 			{
 				"group_by": "Invoice",
@@ -189,6 +244,31 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(group_rows[0][0], "Item Group")
 		self.assertEqual(group_rows[1], ["Products", 9.0])
 
+	def test_excel_rows_include_pending_value_columns(self):
+		rows = analysis_mod._excel_rows(
+			{
+				"currency": "AED",
+				"rows": [
+					{
+						"customer": "C1",
+						"customer_name": "Alpha",
+						"amount": 10,
+						"payment_pending": 4,
+						"delivery_pending": 6,
+					}
+				],
+				"grand_total": 10,
+				"payment_pending_total": 4,
+				"delivery_pending_total": 6,
+			}
+		)
+		self.assertIn("Payment Pending", rows[0][2])
+		self.assertIn("Delivery Pending", rows[0][3])
+		self.assertIn("AED", rows[0][2])
+		self.assertEqual(rows[1], ["Alpha", 10.0, 4.0, 6.0])
+		self.assertEqual(rows[-1][0], "Grand Total (incl. VAT)")
+		self.assertEqual([flt(value) for value in rows[-1][1:]], [10.0, 4.0, 6.0])
+
 	def test_base_conditions_include_submitted_returns(self):
 		meta = DOCTYPE_META["Sales Invoice"]
 		conditions, values = analysis_mod._base_conditions(
@@ -205,7 +285,10 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("doc.docstatus = 1", joined)
 		self.assertNotIn("outstanding_amount", joined)
 		# Credit notes stay in the query. Their stored amounts are negative.
-		self.assertNotIn("is_return", joined)
+		# is_return appears only so a credit note without Sales Team can inherit
+		# the original invoice's team — not as an exclusion.
+		self.assertNotIn("IFNULL(doc.is_return, 0) = 0", joined)
+		self.assertIn("return_against", joined)
 		self.assertIn("MONTH", joined)
 		self.assertIn(week_sql, joined)
 		self.assertIn("DAYOFWEEK", joined)
@@ -217,6 +300,34 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(values["months"], [8, 9])
 		self.assertEqual(values["weeks"], [1, 5])
 		self.assertEqual(values["sales_persons"], ["SP1"])
+
+	def test_base_conditions_customer_filter(self):
+		meta = DOCTYPE_META["Sales Invoice"]
+		conditions, values = analysis_mod._base_conditions(
+			"Sales Invoice",
+			"Co",
+			meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			customers=["CUST-1"],
+		)
+		joined = " ".join(conditions)
+		self.assertIn("doc.customer IN %(customers)s", joined)
+		self.assertEqual(values["customers"], ["CUST-1"])
+
+		unfiltered, unfiltered_values = analysis_mod._base_conditions(
+			"Sales Invoice",
+			"Co",
+			meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+		)
+		self.assertNotIn("doc.customer IN", " ".join(unfiltered))
+		self.assertNotIn("customers", unfiltered_values)
 
 	def test_payment_conditions(self):
 		meta = DOCTYPE_META["Sales Invoice"]
@@ -247,9 +358,21 @@ class TestApiHelpers(UnitTestCase):
 		so_pending = analysis_mod._payment_condition("Sales Order", "Pending")
 		self.assertIn("advance_paid", so_pending)
 		self.assertIn("sales_order", so_pending)
+		self.assertIn("is_return", so_pending)
+		self.assertIn("tabSales Invoice Advance", so_pending)
+		self.assertIn("allocated_amount", so_pending)
+		self.assertIn("advance_voucher_no", so_pending)
+		self.assertIn("status = 'Closed'", so_pending)
+		self.assertIn("NOT", so_pending)
 		self.assertIn("> 0", so_pending)
+		# Allocated advances are subtracted. The difference is not clamped.
+		self.assertNotIn("GREATEST", so_pending.upper())
+		self.assertNotIn("LEAST", so_pending.upper())
 		so_paid = analysis_mod._payment_condition("Sales Order", "Paid")
+		self.assertIn("tabSales Invoice Advance", so_paid)
+		self.assertIn("status = 'Closed'", so_paid)
 		self.assertIn("<= 0", so_paid)
+		self.assertNotIn("NOT", so_paid)
 		self.assertIsNone(analysis_mod._payment_condition("Sales Invoice", "All"))
 
 	def test_delivery_conditions(self):
@@ -280,20 +403,216 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("is_stock_item", pending_sql)
 		self.assertIn("delivered_qty", pending_sql)
 		self.assertIn("dn_detail", pending_sql)
+		self.assertIn("delivery_note", pending_sql)
+		self.assertIn("so_detail", pending_sql)
+		self.assertIn("si_detail", pending_sql)
+		self.assertIn("so.per_delivered", pending_sql)
+		self.assertNotIn("doc.per_delivered", pending_sql)
+		self.assertNotIn("doc.per_billed", pending_sql)
+		self.assertNotIn("doc.advance_paid", pending_sql)
+		self.assertNotIn("against_sales_invoice", pending_sql)
 		self.assertIn("is_return", pending_sql)
+		self.assertIn("tabSales Order", pending_sql)
+		self.assertIn("tabDelivery Note", pending_sql)
 		self.assertNotIn("outstanding_amount", pending_sql)
+		self._assert_no_order_columns_on_alias(pending_sql, "doc")
+		self._assert_no_order_columns_on_alias(delivered_sql, "doc")
+		self.assertIn("so.per_delivered", delivered_sql)
 		self.assertTrue(delivered_sql.strip().count("NOT") >= 1)
 		self.assertIn("update_stock", delivered_sql)
 
 		so_pending = analysis_mod._delivery_condition("Sales Order", "Pending")
-		self.assertIn("delivery_status", so_pending)
-		self.assertIn("per_delivered", so_pending)
-		self.assertIn("skip_delivery_note", so_pending)
+		self.assertIn("doc.delivery_status", so_pending)
+		self.assertIn("doc.per_delivered", so_pending)
+		self.assertIn("doc.skip_delivery_note", so_pending)
+		self.assertNotIn("doc.per_billed", so_pending)
+		self.assertNotIn("doc.advance_paid", so_pending)
+		self.assertIn("status IN ('Closed', 'Completed', 'To Bill')", so_pending)
 		self.assertIn("NOT", so_pending)
 		so_delivered = analysis_mod._delivery_condition("Sales Order", "Delivered")
 		self.assertIn("Fully Delivered", so_delivered)
+		self.assertIn("status IN ('Closed', 'Completed', 'To Bill')", so_delivered)
 		self.assertNotIn("NOT", so_delivered)
+		self.assertNotIn("To Deliver and Bill", so_delivered)
 		self.assertIsNone(analysis_mod._delivery_condition("Sales Invoice", "All"))
+
+	def test_sales_invoice_delivery_filter_sql_is_executable(self):
+		"""Count and year queries for the reported filters must parse on MariaDB.
+
+		The production failure was Unknown column 'doc.per_delivered' on
+		Sales Invoice. per_delivered stays on the linked Sales Order only.
+		"""
+		invoice_cases = (
+			("Pending", "Pending"),
+			("Pending", "Delivered"),
+			("Paid", "Pending"),
+			("Paid", "Delivered"),
+			("All", "Pending"),
+			("All", "Delivered"),
+			("Pending", "All"),
+			("All", "All"),
+		)
+		meta = DOCTYPE_META["Sales Invoice"]
+		for status, delivery_status in invoice_cases:
+			conditions, values = analysis_mod._base_conditions(
+				"Sales Invoice",
+				"Co",
+				meta,
+				year=2026,
+				month_nums=None,
+				weeks=[],
+				sales_persons=[],
+				status=status,
+				delivery_status=delivery_status,
+			)
+			where_sql = " AND ".join(conditions)
+			self._assert_no_order_columns_on_alias(where_sql, "doc")
+			if delivery_status != "All":
+				self.assertIn("sii.delivered_qty", where_sql)
+				self.assertIn("sii.qty", where_sql)
+				self.assertIn("dni.si_detail", where_sql)
+				self.assertIn("so.per_delivered", where_sql)
+				self.assertIn("update_stock", where_sql)
+				self.assertIn("is_return", where_sql)
+			if status != "All":
+				self.assertIn("outstanding_amount", where_sql)
+				self.assertNotIn("advance_paid", where_sql)
+			self._explain_count("Sales Invoice", "posting_date", where_sql, values)
+
+		order_meta = DOCTYPE_META["Sales Order"]
+		conditions, values = analysis_mod._base_conditions(
+			"Sales Order",
+			"Co",
+			order_meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			status="Pending",
+			delivery_status="Pending",
+		)
+		where_sql = " AND ".join(conditions)
+		self.assertIn("doc.per_delivered", where_sql)
+		self.assertIn("doc.advance_paid", where_sql)
+		self.assertIn("doc.skip_delivery_note", where_sql)
+		self.assertIn("doc.per_billed", where_sql)
+		self.assertIn("doc.billing_status", where_sql)
+		self.assertIn("status = 'Closed'", where_sql)
+		self._explain_count("Sales Order", "transaction_date", where_sql, values)
+
+		invoice_payment = analysis_mod._payment_condition("Sales Invoice", "Pending")
+		self.assertIn("outstanding_amount", invoice_payment)
+		self._assert_no_order_columns_on_alias(invoice_payment, "doc")
+
+	def test_pending_value_sql_follows_the_pending_chip(self):
+		"""Payment Pending and Delivery Pending are separate columns.
+
+		Sales Invoice never reads per_delivered, per_billed, or advance_paid
+		on the invoice. Those stay on the Sales Order balance and the linked order.
+		"""
+		payment = analysis_mod._payment_pending_amount_sql("Sales Invoice", False)
+		self.assertIn("outstanding_amount", payment)
+		self.assertIn("conversion_rate", payment)
+		self._assert_no_order_columns_on_alias(payment, "doc")
+
+		so_payment = analysis_mod._payment_pending_amount_sql("Sales Order", False)
+		self.assertIn("advance_paid", so_payment)
+		self.assertIn("conversion_rate", so_payment)
+		self.assertIn("si.outstanding_amount", so_payment)
+		self.assertNotIn("doc.outstanding_amount", so_payment)
+		self.assertNotIn("per_billed", so_payment)
+
+		line_payment = analysis_mod._payment_pending_amount_sql("Sales Invoice", True)
+		self.assertIn("base_grand_total", line_payment)
+		self.assertIn("outstanding_amount", line_payment)
+		self._assert_no_order_columns_on_alias(line_payment, "doc")
+
+		si_delivery = analysis_mod._delivery_pending_amount_sql("Sales Invoice", False)
+		self.assertNotIn("doc.per_delivered", si_delivery)
+		self.assertIn("so.per_delivered", si_delivery)
+		self.assertIn("item_row.delivered_qty", si_delivery)
+		self.assertIn("si_detail", si_delivery)
+		self.assertNotIn("against_sales_invoice", si_delivery)
+		self._assert_no_order_columns_on_alias(si_delivery, "doc")
+
+		so_delivery = analysis_mod._delivery_pending_amount_sql("Sales Order", False)
+		self.assertIn("doc.per_delivered", so_delivery)
+		self.assertIn("item_row.delivered_qty", so_delivery)
+		self.assertIn("item_row.base_net_amount", so_delivery)
+		self.assertNotIn("is_stock_item", so_delivery)
+		so_line = analysis_mod._delivery_pending_amount_sql("Sales Order", True)
+		self.assertIn("item_row.delivered_qty", so_line)
+		self.assertIn("item_row.base_net_amount", so_line)
+
+		self.assertEqual(analysis_mod._pending_amount_exprs("Sales Invoice", "All", "All", False), [])
+		payment_only = analysis_mod._pending_amount_exprs("Sales Invoice", "Pending", "Delivered", False)
+		self.assertEqual([key for key, _sql in payment_only], ["payment_pending"])
+		delivery_only = analysis_mod._pending_amount_exprs("Sales Invoice", "Paid", "Pending", False)
+		self.assertEqual([key for key, _sql in delivery_only], ["delivery_pending"])
+
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT {payment} AS payment_pending, {si_delivery} AS delivery_pending
+			FROM `tabSales Invoice` doc
+			WHERE doc.docstatus = 1
+			""",
+			{"parenttype": "Sales Invoice"},
+		)
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT {so_payment} AS payment_pending, {so_delivery} AS delivery_pending
+			FROM `tabSales Order` doc
+			WHERE doc.docstatus = 1
+			""",
+			{"parenttype": "Sales Order"},
+		)
+		line_delivery = analysis_mod._delivery_pending_amount_sql("Sales Invoice", True)
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT SUM({line_delivery}) AS delivery_pending
+			FROM `tabSales Invoice` doc
+			INNER JOIN `tabSales Invoice Item` item_row
+				ON item_row.parent = doc.name AND item_row.parenttype = %(parenttype)s
+			INNER JOIN `tabItem` item ON item.name = item_row.item_code
+			{analysis_mod._item_tax_joins()}
+			WHERE doc.docstatus = 1
+			""",
+			{"parenttype": "Sales Invoice"},
+		)
+
+	def _assert_no_order_columns_on_alias(self, sql: str, alias: str):
+		for column in (
+			"per_delivered",
+			"per_billed",
+			"advance_paid",
+			"delivery_status",
+			"billing_status",
+			"skip_delivery_note",
+		):
+			self.assertNotIn(f"{alias}.{column}", sql)
+			self.assertNotIn(f"{alias}.`{column}`", sql)
+
+	def _explain_count(self, doctype: str, date_field: str, where_sql: str, values: dict):
+		"""Parse the customer count query and the year-list query."""
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT COUNT(*) FROM (
+				SELECT doc.customer
+				FROM `tab{doctype}` doc
+				WHERE {where_sql}
+				GROUP BY doc.customer
+			) t
+			""",
+			values,
+		)
+		frappe.db.sql(
+			f"""
+			EXPLAIN SELECT DISTINCT YEAR(doc.`{date_field}`) AS y
+			FROM `tab{doctype}` doc
+			WHERE {where_sql}
+			""",
+			values,
+		)
 
 	def test_validate_delivery_status(self):
 		self.assertEqual(analysis_mod._validate_delivery_status(None), "All")
@@ -311,6 +630,66 @@ class TestApiHelpers(UnitTestCase):
 		with self.assertRaises(Exception):
 			analysis_mod._validate_status("Cancelled")
 
+	def test_validate_invoiced(self):
+		self.assertEqual(analysis_mod._validate_invoiced(None), 0)
+		self.assertEqual(analysis_mod._validate_invoiced(0), 0)
+		self.assertEqual(analysis_mod._validate_invoiced("0"), 0)
+		self.assertEqual(analysis_mod._validate_invoiced(1), 1)
+		self.assertEqual(analysis_mod._validate_invoiced("1"), 1)
+		self.assertEqual(analysis_mod._validate_invoiced(True), 1)
+
+	def test_invoiced_conditions(self):
+		self.assertIsNone(analysis_mod._invoiced_condition("Sales Invoice", 0))
+		self.assertIsNone(analysis_mod._invoiced_condition("Sales Invoice", 1))
+
+		pending = analysis_mod._invoiced_condition("Sales Order", 0)
+		self.assertIn("NOT", pending)
+		self.assertIn("billing_status", pending)
+		self.assertIn("Fully Billed", pending)
+		self.assertIn("Closed", pending)
+		self.assertIn("per_billed", pending)
+
+		invoiced = analysis_mod._invoiced_condition("Sales Order", 1)
+		self.assertIn("Fully Billed", invoiced)
+		self.assertIn("per_billed", invoiced)
+		self.assertNotIn("NOT", invoiced)
+
+		meta = DOCTYPE_META["Sales Order"]
+		default, _values = analysis_mod._base_conditions(
+			"Sales Order", "Co", meta, year=2026, month_nums=None, weeks=[], sales_persons=[]
+		)
+		default_sql = " ".join(default)
+		self.assertIn("billing_status", default_sql)
+		self.assertIn("NOT", default_sql)
+
+		checked, _values = analysis_mod._base_conditions(
+			"Sales Order",
+			"Co",
+			meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			invoiced=1,
+		)
+		checked_sql = " ".join(checked)
+		self.assertIn("Fully Billed", checked_sql)
+		self.assertNotIn("NOT", checked_sql)
+
+		si_meta = DOCTYPE_META["Sales Invoice"]
+		si_conditions, _values = analysis_mod._base_conditions(
+			"Sales Invoice",
+			"Co",
+			si_meta,
+			year=2026,
+			month_nums=None,
+			weeks=[],
+			sales_persons=[],
+			invoiced=1,
+		)
+		self.assertNotIn("billing_status", " ".join(si_conditions))
+		self.assertNotIn("per_billed", " ".join(si_conditions))
+
 	def test_base_conditions_so_no_is_return(self):
 		meta = DOCTYPE_META["Sales Order"]
 		conditions, _values = analysis_mod._base_conditions(
@@ -320,6 +699,7 @@ class TestApiHelpers(UnitTestCase):
 		self.assertNotIn("is_return", joined)
 		self.assertIn("transaction_date", joined)
 		self.assertNotIn("DAYOFWEEK", joined)
+		self.assertIn("billing_status", joined)
 
 	def test_get_company_prefers_user_default(self):
 		with (
@@ -424,6 +804,27 @@ class TestApiHelpers(UnitTestCase):
 		self.assertNotIn("base_net_total", sql)
 		self.assertNotIn("base_rounded_total", sql)
 
+	def test_sales_person_condition_inherits_return_against(self):
+		si = analysis_mod._sales_person_condition("Sales Invoice")
+		self.assertIn("return_against", si)
+		self.assertIn("is_return", si)
+		self.assertIn("%(sales_persons)s", si)
+		so = analysis_mod._sales_person_condition("Sales Order")
+		self.assertNotIn("return_against", so)
+		self.assertNotIn("is_return", so)
+
+	def test_parent_amount_sql_sales_order_nets_linked_returns(self):
+		sql = analysis_mod._parent_amount_sql("Sales Order")
+		self.assertIn("is_return", sql)
+		self.assertIn("sales_order", sql)
+		self.assertIn("base_grand_total", sql)
+		invoice_sql = analysis_mod._parent_amount_sql("Sales Invoice")
+		self.assertEqual(invoice_sql, "doc.base_grand_total")
+		self.assertNotIn("is_return", invoice_sql)
+		so_lines = analysis_mod._item_inclusive_amount_sql("Sales Order")
+		self.assertIn("sales_order", so_lines)
+		self.assertIn("is_return", so_lines)
+
 	def test_item_inclusive_sql_uses_item_wise_tax(self):
 		joins = analysis_mod._item_tax_joins()
 		expr = analysis_mod._item_inclusive_amount_sql()
@@ -485,7 +886,36 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("doc.name AS invoice", joined)
 		self.assertIn("GROUP BY doc.name, doc.customer", joined)
 		self.assertIn("doc.base_grand_total", joined)
+		self.assertIn("is_return", joined)
+		self.assertIn("return_against", joined)
 		self.assertNotIn("tabSales Invoice Item", joined)
+
+	def test_parent_query_sales_order_nets_linked_returns(self):
+		captured = []
+
+		def fake_sql(query, *args, **kwargs):
+			captured.append(query)
+			if "COUNT" in query:
+				return [(0,)]
+			if "COALESCE" in query:
+				return [(0,)]
+			return []
+
+		with patch("sales_person_analysis.api.analysis.frappe.db.sql", side_effect=fake_sql):
+			analysis_mod._query_parent_totals(
+				"Sales Order",
+				["doc.docstatus = 1"],
+				{"parenttype": "Sales Order"},
+				1,
+				20,
+				0,
+				"Invoice",
+			)
+		joined = " ".join(captured)
+		self.assertIn("doc.name AS invoice", joined)
+		self.assertIn("si.is_return", joined)
+		self.assertIn("sii.sales_order", joined)
+		self.assertNotIn("doc.is_return", joined)
 
 	def test_parent_query_item_uses_line_amounts(self):
 		captured = []

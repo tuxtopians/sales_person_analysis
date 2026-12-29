@@ -20,28 +20,67 @@ Amount rules
   has no category column in ERPNext v16, so sales tax rows are not filtered
   by tax category.
 - Salesperson filter uses EXISTS on Sales Team so multi-person documents are
-  counted once. Amounts are not weighted by allocated_percentage.
+  counted once. Amounts are not weighted by allocated_percentage. A credit
+  note with no Sales Team of its own inherits the team on return_against,
+  so ERPNext's Return button still lets that invoice show and reduce the
+  salesperson's figures.
 - SI and SO amounts are never combined in one result set.
 - Submitted credit notes (Sales Invoice, is_return = 1, docstatus = 1) are
   included. ERPNext already stores their base_grand_total, base_net_amount,
   and item-wise tax as negative numbers, so the SUM subtracts the return.
   Do not negate those amounts again. Week and month use the credit note's
-  own posting_date. Drafts and cancelled credit notes stay out.
+  own posting_date. Drafts and cancelled credit notes stay out. Group by
+  Invoice lists each credit note as its own row, marked is_return.
 - Payment status filters submitted documents only. Pending means money is
   still due: a Sales Invoice with outstanding_amount > 0, or a Sales Order
-  whose order total is not covered by advance_paid plus payments on linked
-  submitted invoices. Paid means nothing is left to collect. All is both,
-  and it is the default. A credit note has no amount left to collect, so it
-  is Paid, not Pending. Cancelled documents are never included.
+  whose order total is not covered by payments on linked submitted invoices
+  plus only the part of advance_paid that has not already been allocated to
+  those invoices. Allocating an advance onto an invoice reduces the invoice
+  outstanding and leaves advance_paid in place, so that slice is counted
+  with the invoice and is not added again. Paid means nothing is left to
+  collect. All is both, and it is the default. A credit note has no amount
+  left to collect, so it is Paid, not Pending. Closed Sales Orders are Paid,
+  not Pending: closing stops collection on this report. A credit note linked
+  to an order is not treated as money still owed, so a settled invoice plus
+  return does not keep the order Pending. Cancelled documents are never
+  included.
 - Delivery status is a separate filter on the same submitted documents.
   Pending means stock is still to deliver. Delivered means nothing is left
-  to deliver. All is both, and it is the default. See _delivery_condition.
-- Sales Order has no return document. A credit note does not change a
-  submitted order's base_grand_total, so Sales Order mode is order totals only.
+  to deliver (including Closed / Completed orders, and invoices whose
+  linked order or Delivery Note is already done). All is both, and it is
+  the default. See _delivery_condition. per_delivered, per_billed,
+  advance_paid, delivery_status, and skip_delivery_note exist only on
+  Sales Order. Sales Invoice delivery uses the invoice's own rows
+  (delivered_qty, Delivery Note links, update_stock, credit notes) and
+  reads those order columns only from a linked Sales Order.
+- Clicking Payment Pending adds a Payment Pending column: the company-currency
+  amount still to collect (invoice outstanding, or the order balance). Clicking
+  Delivery Pending adds a Delivery Pending column: the VAT-inclusive value of
+  the lines that are still not delivered, totalled. A Sales Order line counts
+  while its delivered_qty is below qty, including bundles and non-stock rows.
+  A partly shipped line contributes only the undelivered share of that line.
+  If those lines already look fully delivered but the order is still pending,
+  the column uses the order total times (100 - per_delivered) / 100 so it
+  does not show zero. A Sales Invoice line counts when it is still company
+  stock to ship. All and the settled chips leave those columns off. The sales
+  amount column stays the document total either way.
+- Sales Order has an Invoiced flag, unchecked by default. Unchecked means
+  not fully billed (Not Billed or Partly Billed). Checked means invoiced:
+  Fully Billed, Closed, or per_billed at ERPNext's 99.999999 cutoff. See
+  _invoiced_condition. Sales Invoice ignores the flag.
+- Sales Order has no return document of its own. When a submitted order
+  has a linked invoice and a linked credit note (Sales Invoice Item.sales_order),
+  Sales Order mode adds that credit note's already-negative base_grand_total
+  so the order total is net of the return. An order with no linked return
+  stays the submitted order total. Item and item-group rows scale to the
+  same net so they still sum to the order figure.
 - Group by Customer or Invoice without an item-group filter uses each
-  document's base_grand_total. Group by Item or Item Group, and any group
-  once an item-group filter is on, uses inclusive_line_amount() so a
-  document's lines still sum to its base_grand_total.
+  document's base_grand_total (Sales Order: net of linked returns). Group
+  by Item or Item Group, and any group once an item-group filter is on,
+  uses inclusive_line_amount() so a document's lines still sum to that
+  document total.
+- A customer filter (customers / customer) limits rows to those documents.
+  The desk page sets it when a customer row is clicked, then groups by Invoice.
 """
 
 from __future__ import annotations
@@ -76,6 +115,8 @@ from sales_person_analysis.constants import (
 	GROUP_INVOICE,
 	GROUP_ITEM,
 	GROUP_ITEM_GROUP,
+	INVOICED_NO,
+	INVOICED_YES,
 	MAX_EXPORT_FILENAME,
 	MAX_EXPORT_ROWS,
 	STATUS_ALL,
@@ -107,11 +148,13 @@ def get_filter_options(
 	doctype: str = "Sales Invoice",
 	status: str | None = None,
 	delivery_status: str | None = None,
+	invoiced=None,
 ):
 	"""Return sales persons, item groups, years, and period hierarchy options."""
 	doctype = _validate_doctype(doctype)
 	status = _validate_status(status)
 	delivery_status = _validate_delivery_status(delivery_status)
+	invoiced = _validate_invoiced(invoiced)
 	ctx = _scope_or_throw()
 	company = _get_company()
 	if ctx["restricted"]:
@@ -126,9 +169,10 @@ def get_filter_options(
 		"currency": frappe.get_cached_value("Company", company, "default_currency") or "",
 		"sales_persons": sales_persons,
 		"item_groups": _get_item_groups(),
-		"years": _get_years(doctype, company, year_sales_persons, status, delivery_status),
+		"years": _get_years(doctype, company, year_sales_persons, status, delivery_status, invoiced),
 		"status": status,
 		"delivery_status": delivery_status,
+		"invoiced": invoiced,
 		"period": hierarchy_options(year=getdate().year),
 		"restriction": public_restriction(ctx),
 	}
@@ -149,6 +193,7 @@ def get_customer_wise_sales(filters=None):
 	doctype = _validate_doctype(filters.get("doctype") or "Sales Invoice")
 	status = _validate_status(filters.get("status"))
 	delivery_status = _validate_delivery_status(filters.get("delivery_status"))
+	invoiced = _validate_invoiced(filters.get("invoiced"))
 	group_by = _validate_group_by(filters.get("group_by"))
 
 	page = max(cint(filters.get("page") or 1), 1)
@@ -164,10 +209,11 @@ def get_customer_wise_sales(filters=None):
 	# no mapped role cannot hide behind an empty filter combination.
 	sales_persons = enforce_sales_person_filter(_parse_names(filters.get("sales_persons")))
 	company = _get_company()
+	customers = _parse_customers(filters)
 
 	month_nums = resolve_months(filters.get("half"), filters.get("quarter"), filters.get("months"))
 	if month_nums is not None and not month_nums:
-		return _empty_result(company, doctype, page, page_size, status, delivery_status, group_by)
+		return _empty_result(company, doctype, page, page_size, status, delivery_status, group_by, invoiced)
 
 	weeks = parse_week_list(filters.get("weeks"))
 	item_groups = _parse_names(filters.get("item_groups"))
@@ -183,25 +229,47 @@ def get_customer_wise_sales(filters=None):
 		sales_persons,
 		status,
 		delivery_status,
+		customers,
+		invoiced,
 	)
 
 	if _uses_item_level(group_by, item_groups):
-		rows, grand_total, group_count = _query_with_item_groups(
-			doctype, meta, conditions, values, item_groups, page, page_size, export, group_by
+		rows, grand_total, group_count, pending_totals = _query_with_item_groups(
+			doctype,
+			meta,
+			conditions,
+			values,
+			item_groups,
+			page,
+			page_size,
+			export,
+			group_by,
+			status,
+			delivery_status,
 		)
 	else:
-		rows, grand_total, group_count = _query_parent_totals(
-			doctype, conditions, values, page, page_size, export, group_by
+		rows, grand_total, group_count, pending_totals = _query_parent_totals(
+			doctype,
+			conditions,
+			values,
+			page,
+			page_size,
+			export,
+			group_by,
+			status,
+			delivery_status,
 		)
 
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
-	return {
+	result = {
 		"company": company,
 		"currency": currency,
 		"doctype": doctype,
 		"status": status,
 		"delivery_status": delivery_status,
+		"invoiced": invoiced,
 		"group_by": group_by,
+		"customers": customers,
 		"rows": rows,
 		"grand_total": flt(grand_total),
 		"customer_count": cint(group_count),
@@ -209,6 +277,7 @@ def get_customer_wise_sales(filters=None):
 		"page_size": page_size if not export else len(rows),
 		"total_pages": max(1, (cint(group_count) + page_size - 1) // page_size) if page_size else 1,
 	}
+	return _attach_pending_totals(result, status, delivery_status, pending_totals)
 
 
 @frappe.whitelist()
@@ -249,8 +318,26 @@ def _export_filename(doctype: str | None = None, year=None) -> str:
 	return f"{stem}.xlsx"
 
 
+def _pending_column_keys(data) -> list[str]:
+	"""Pending value columns present on this result, in sheet order."""
+	data = data or {}
+	keys = []
+	if "payment_pending_total" in data:
+		keys.append("payment_pending")
+	if "delivery_pending_total" in data:
+		keys.append("delivery_pending")
+	return keys
+
+
+def _pending_column_header(key: str, currency: str) -> str:
+	label = _("Payment Pending") if key == "payment_pending" else _("Delivery Pending")
+	if currency:
+		return f"{label} ({currency})"
+	return label
+
+
 def _excel_rows(data) -> list:
-	"""Grouped sheet: identity columns, VAT-inclusive amount, then grand total."""
+	"""Grouped sheet: identity columns, VAT-inclusive amount, pending values, total."""
 	data = data or {}
 	group_by = _validate_group_by(data.get("group_by"))
 	doctype = data.get("doctype") or "Sales Invoice"
@@ -258,12 +345,19 @@ def _excel_rows(data) -> list:
 	amount_header = _("Sales Amount incl. VAT")
 	if currency:
 		amount_header = f"{amount_header} ({currency})"
+	pending_keys = _pending_column_keys(data)
 	headers = _excel_headers(group_by, doctype, amount_header)
+	headers.extend(_pending_column_header(key, currency) for key in pending_keys)
 	rows = [headers]
 	for row in data.get("rows") or []:
-		rows.append(_excel_data_row(group_by, row))
-	blank = [""] * (len(headers) - 2)
-	rows.append([_("Grand Total (incl. VAT)"), *blank, flt(data.get("grand_total"))])
+		rows.append(_excel_data_row(group_by, row, pending_keys))
+	money = [flt(data.get("grand_total"))]
+	for key in pending_keys:
+		total_key = "payment_pending_total" if key == "payment_pending" else "delivery_pending_total"
+		money.append(flt(data.get(total_key)))
+	identity_count = len(headers) - len(money)
+	blank = [""] * max(identity_count - 1, 0)
+	rows.append([_("Grand Total (incl. VAT)"), *blank, *money])
 	return rows
 
 
@@ -278,19 +372,26 @@ def _excel_headers(group_by: str, doctype: str, amount_header: str) -> list:
 	return [_("Customer"), amount_header]
 
 
-def _excel_data_row(group_by: str, row) -> list:
+def _excel_data_row(group_by: str, row, pending_keys: list[str] | None = None) -> list:
 	amount = flt(row.get("amount"))
 	if group_by == GROUP_INVOICE:
-		return [
-			row.get("invoice") or "",
+		invoice = row.get("invoice") or ""
+		if cint(row.get("is_return")) and invoice:
+			invoice = f"{invoice} ({_('Return')})"
+		cells = [
+			invoice,
 			row.get("customer_name") or row.get("customer") or "",
 			amount,
 		]
-	if group_by == GROUP_ITEM:
-		return [row.get("item_name") or row.get("item") or "", amount]
-	if group_by == GROUP_ITEM_GROUP:
-		return [row.get("item_group") or "", amount]
-	return [row.get("customer_name") or row.get("customer") or "", amount]
+	elif group_by == GROUP_ITEM:
+		cells = [row.get("item_name") or row.get("item") or "", amount]
+	elif group_by == GROUP_ITEM_GROUP:
+		cells = [row.get("item_group") or "", amount]
+	else:
+		cells = [row.get("customer_name") or row.get("customer") or "", amount]
+	for key in pending_keys or []:
+		cells.append(flt(row.get(key)))
+	return cells
 
 
 def _empty_result(
@@ -301,15 +402,18 @@ def _empty_result(
 	status=STATUS_ALL,
 	delivery_status=DELIVERY_ALL,
 	group_by=GROUP_CUSTOMER,
+	invoiced=INVOICED_NO,
 ):
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
-	return {
+	result = {
 		"company": company,
 		"currency": currency,
 		"doctype": doctype,
 		"status": status,
 		"delivery_status": delivery_status,
+		"invoiced": _validate_invoiced(invoiced),
 		"group_by": _validate_group_by(group_by),
+		"customers": [],
 		"rows": [],
 		"grand_total": 0.0,
 		"customer_count": 0,
@@ -317,6 +421,17 @@ def _empty_result(
 		"page_size": page_size,
 		"total_pages": 1,
 	}
+	return _attach_pending_totals(result, status, delivery_status)
+
+
+def _attach_pending_totals(result, status, delivery_status, pending_totals=None):
+	"""Add pending-value totals only for the Pending chip that was clicked."""
+	pending_totals = pending_totals or {}
+	if status == STATUS_PENDING:
+		result["payment_pending_total"] = flt(pending_totals.get("payment_pending"))
+	if delivery_status == DELIVERY_PENDING:
+		result["delivery_pending_total"] = flt(pending_totals.get("delivery_pending"))
+	return result
 
 
 def _validate_doctype(doctype: str) -> str:
@@ -340,6 +455,11 @@ def _validate_delivery_status(delivery_status: str | None) -> str:
 	return delivery_status
 
 
+def _validate_invoiced(invoiced) -> int:
+	"""0 = not invoiced (default). 1 = invoiced. Sales Invoice ignores the value."""
+	return INVOICED_YES if cint(invoiced) else INVOICED_NO
+
+
 def _validate_group_by(group_by: str | None) -> str:
 	group_by = (group_by or GROUP_CUSTOMER).strip()
 	if group_by not in GROUP_BY_OPTIONS:
@@ -353,14 +473,20 @@ def _uses_item_level(group_by: str, item_groups) -> bool:
 	return bool(item_groups) or group_by in (GROUP_ITEM, GROUP_ITEM_GROUP)
 
 
-def _group_spec(group_by: str):
+def _group_spec(group_by: str, doctype: str | None = None):
 	"""SELECT / GROUP BY / ORDER BY for one grouping. {amount} is filled later."""
 	group_by = _validate_group_by(group_by)
 	if group_by == GROUP_INVOICE:
+		return_cols = ""
+		if doctype == "Sales Invoice":
+			return_cols = (
+				", MAX(IFNULL(doc.is_return, 0)) AS is_return, "
+				"MAX(IFNULL(doc.return_against, '')) AS return_against"
+			)
 		return frappe._dict(
 			select=(
 				"doc.name AS name, doc.name AS invoice, doc.customer AS customer, "
-				"MAX(doc.customer_name) AS customer_name, SUM({amount}) AS amount"
+				f"MAX(doc.customer_name) AS customer_name, SUM({{amount}}) AS amount{return_cols}"
 			),
 			group="doc.name, doc.customer",
 			order="amount DESC, name ASC",
@@ -393,42 +519,119 @@ def _group_spec(group_by: str):
 
 
 def _payment_condition(doctype: str, status: str, alias: str = "doc") -> str | None:
-	"""SQL predicate for the payment filter. None means every submitted document."""
+	"""SQL predicate for the payment filter. None means every submitted document.
+
+	Sales Invoice uses outstanding_amount only. per_billed and advance_paid
+	are Sales Order columns and are not read here for an invoice.
+	"""
 	status = _validate_status(status)
 	if status == STATUS_ALL:
 		return None
 	if doctype == "Sales Invoice":
 		compare = ">" if status == STATUS_PENDING else "<="
 		return f"IFNULL({alias}.outstanding_amount, 0) {compare} 0"
+	# Closing a Sales Order stops remaining work. It must not stay Pending
+	# even when amount_due is still positive (returns, unbilled qty).
+	closed = f"{alias}.status = 'Closed'"
 	due = _sales_order_amount_due_sql(alias)
-	compare = ">" if status == STATUS_PENDING else "<="
-	if status not in (STATUS_PENDING, STATUS_PAID):
-		return None
-	return f"{due} {compare} 0"
+	if status == STATUS_PENDING:
+		return f"(NOT ({closed}) AND {due} > 0)"
+	if status == STATUS_PAID:
+		return f"({closed} OR {due} <= 0)"
+	return None
 
 
 def _sales_order_amount_due_sql(alias: str = "doc") -> str:
 	"""Order total still to collect, in the order's currency.
 
-	advance_paid is what is still allocated to the order. After an advance
-	moves onto a Sales Invoice, ERPNext drops it from advance_paid and reduces
-	that invoice's outstanding_amount, so the two are added. A linked credit
-	note reduces the collected amount because its grand_total is negative.
+	Collected is payments on linked submitted invoices (grand_total minus
+	outstanding_amount) plus the order advance that has not been allocated
+	to those invoices. ERPNext keeps advance_paid after the advance is
+	allocated: the Advance Payment Ledger still points at the order, and the
+	invoice outstanding drops by the allocated amount. Adding advance_paid
+	on top of the invoice payment counts that money twice. The allocated
+	slice is the Sales Invoice Advance row whose Payment Entry or Journal
+	Entry still references this order, and it is subtracted from advance_paid.
+	The difference is not clamped. Credit notes are left out: their negative
+	grand_total would otherwise look like money still owed after the original
+	invoice is settled.
 	"""
 	order_total = (
 		f"CASE WHEN IFNULL({alias}.rounded_total, 0) = 0 "
 		f"THEN IFNULL({alias}.grand_total, 0) ELSE {alias}.rounded_total END"
 	)
-	collected = f"""IFNULL({alias}.advance_paid, 0) + IFNULL((
-		SELECT SUM(IFNULL(si.grand_total, 0) - IFNULL(si.outstanding_amount, 0))
-		FROM `tabSales Invoice` si
-		WHERE si.docstatus = 1
+	# Submitted, non-return invoices billed from this order. One invoice once.
+	linked_si = f"""si.docstatus = 1
+			AND IFNULL(si.is_return, 0) = 0
 			AND EXISTS (
 				SELECT 1 FROM `tabSales Invoice Item` sii
 				WHERE sii.parent = si.name
 					AND sii.sales_order = {alias}.name
+			)"""
+	invoice_collections = f"""IFNULL((
+		SELECT SUM(IFNULL(si.grand_total, 0) - IFNULL(si.outstanding_amount, 0))
+		FROM `tabSales Invoice` si
+		WHERE {linked_si}
+	), 0)"""
+	# Advance rows on those invoices whose payment was taken against this order.
+	# After reconciliation the payment reference points at the invoice and keeps
+	# advance_voucher_* on the order, or a remainder row still references the order.
+	allocated_to_invoices = f"""IFNULL((
+		SELECT SUM(IFNULL(sia.allocated_amount, 0))
+		FROM `tabSales Invoice Advance` sia
+		INNER JOIN `tabSales Invoice` si ON si.name = sia.parent
+		WHERE sia.parenttype = 'Sales Invoice'
+			AND {linked_si}
+			AND (
+				(
+					sia.reference_type = 'Payment Entry'
+					AND EXISTS (
+						SELECT 1
+						FROM `tabPayment Entry Reference` per
+						INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
+						WHERE per.parent = sia.reference_name
+							AND per.parenttype = 'Payment Entry'
+							AND pe.docstatus = 1
+							AND (
+								(
+									per.advance_voucher_type = 'Sales Order'
+									AND per.advance_voucher_no = {alias}.name
+								)
+								OR (
+									per.reference_doctype = 'Sales Order'
+									AND per.reference_name = {alias}.name
+								)
+							)
+					)
+				)
+				OR (
+					sia.reference_type = 'Journal Entry'
+					AND EXISTS (
+						SELECT 1
+						FROM `tabJournal Entry Account` jea
+						INNER JOIN `tabJournal Entry` je ON je.name = jea.parent
+						WHERE jea.parent = sia.reference_name
+							AND jea.parenttype = 'Journal Entry'
+							AND je.docstatus = 1
+							AND (
+								(
+									jea.advance_voucher_type = 'Sales Order'
+									AND jea.advance_voucher_no = {alias}.name
+								)
+								OR (
+									jea.reference_type = 'Sales Order'
+									AND jea.reference_name = {alias}.name
+								)
+							)
+					)
+				)
 			)
 	), 0)"""
+	# Unallocated advance can be negative when the books allocated more than
+	# advance_paid. Leave that visible. Do not clamp it to zero or to the order.
+	collected = (
+		f"(IFNULL({alias}.advance_paid, 0) - ({allocated_to_invoices})) + ({invoice_collections})"
+	)
 	return f"(({order_total}) - ({collected}))"
 
 
@@ -438,14 +641,7 @@ def _delivery_condition(doctype: str, delivery_status: str, alias: str = "doc") 
 	if delivery_status == DELIVERY_ALL:
 		return None
 	if doctype == "Sales Order":
-		# Fully Delivered, closed, not applicable, or skip-delivery orders have
-		# nothing left to ship. Partly and not delivered stay Pending.
-		# per_delivered uses the same cutoff as ERPNext status_updater.
-		delivered = (
-			f"(IFNULL({alias}.skip_delivery_note, 0) = 1 "
-			f"OR {alias}.delivery_status IN ('Fully Delivered', 'Not Applicable', 'Closed') "
-			f"OR IFNULL({alias}.per_delivered, 0) >= 99.999999)"
-		)
+		delivered = _sales_order_delivered_sql(alias)
 		if delivery_status == DELIVERY_DELIVERED:
 			return delivered
 		return f"NOT {delivered}"
@@ -455,26 +651,231 @@ def _delivery_condition(doctype: str, delivery_status: str, alias: str = "doc") 
 	return f"NOT ({pending})"
 
 
+def _sales_order_delivered_sql(alias: str = "doc") -> str:
+	"""Sales Order with nothing left for the company to ship.
+
+	Closing a Sales Order sets status = Closed and leaves delivery_status as
+	Not Delivered / Partly Delivered, so fulfilment reports must use status.
+	Completed and To Bill mean delivery already finished. Fully Delivered,
+	Not Applicable, skip-delivery, and the status_updater per_delivered
+	cutoff are the same signals ERPNext uses on the order itself.
+	"""
+	return (
+		f"(IFNULL({alias}.skip_delivery_note, 0) = 1 "
+		f"OR {alias}.status IN ('Closed', 'Completed', 'To Bill') "
+		f"OR {alias}.delivery_status IN ('Fully Delivered', 'Not Applicable', 'Closed') "
+		f"OR IFNULL({alias}.per_delivered, 0) >= 99.999999)"
+	)
+
+
+def _si_line_awaiting_delivery_sql(doc_alias: str = "doc", row_alias: str = "sii") -> str:
+	"""One Sales Invoice row that still has company stock to ship.
+
+	Same rule as the delivery filter. per_delivered is read only from the
+	linked Sales Order (`so`), never from the invoice.
+	"""
+	so_delivered = _sales_order_delivered_sql("so")
+	return f"""IFNULL({doc_alias}.update_stock, 0) = 0
+		AND IFNULL({doc_alias}.is_return, 0) = 0
+		AND item.is_stock_item = 1
+		AND IFNULL({row_alias}.delivered_by_supplier, 0) = 0
+		AND IFNULL({row_alias}.dn_detail, '') = ''
+		AND IFNULL({row_alias}.delivery_note, '') = ''
+		AND IFNULL({row_alias}.qty, 0) - IFNULL({row_alias}.delivered_qty, 0) > 0.000001
+		AND NOT EXISTS (
+			SELECT 1
+			FROM `tabDelivery Note Item` dni
+			INNER JOIN `tabDelivery Note` dn ON dn.name = dni.parent
+			WHERE dn.docstatus = 1
+				AND IFNULL(dn.is_return, 0) = 0
+				AND dni.si_detail = {row_alias}.name
+		)
+		AND (
+			IFNULL({row_alias}.so_detail, '') = ''
+			OR NOT EXISTS (
+				SELECT 1
+				FROM `tabSales Order Item` soi
+				INNER JOIN `tabSales Order` so ON so.name = soi.parent
+				WHERE soi.name = {row_alias}.so_detail
+					AND so.docstatus = 1
+					AND (
+						{so_delivered}
+						OR IFNULL(soi.delivered_qty, 0)
+							>= IFNULL(soi.qty, 0) - 0.000001
+					)
+			)
+		)"""
+
+
+def _so_line_awaiting_delivery_sql(doc_alias: str = "doc", row_alias: str = "item_row") -> str:
+	"""One Sales Order row that still has quantity to ship.
+
+	Bundles and non-stock rows are included. ERPNext records what has already
+	shipped on delivered_qty. A closed or fully delivered order contributes
+	nothing even when a line qty was left behind.
+	"""
+	return f"""NOT {_sales_order_delivered_sql(doc_alias)}
+		AND IFNULL({row_alias}.qty, 0) - IFNULL({row_alias}.delivered_qty, 0) > 0.000001"""
+
+
+def _invoiced_condition(doctype: str, invoiced, alias: str = "doc") -> str | None:
+	"""SQL predicate for the Sales Order invoiced flag. None for Sales Invoice.
+
+	Unchecked (default) is still to bill: Not Billed or Partly Billed.
+	Checked is invoiced: Fully Billed, Closed, or per_billed at ERPNext's
+	99.999999 cutoff. Closed billing is done work, same as delivery Closed.
+	"""
+	if doctype != "Sales Order":
+		return None
+	invoiced = _validate_invoiced(invoiced)
+	billed = (
+		f"({alias}.billing_status IN ('Fully Billed', 'Closed') "
+		f"OR IFNULL({alias}.per_billed, 0) >= 99.999999)"
+	)
+	if invoiced:
+		return billed
+	return f"NOT {billed}"
+
+
 def _sales_invoice_pending_delivery_sql(alias: str = "doc") -> str:
 	"""Invoice still has company stock to deliver.
 
-	update_stock and credit notes are not pending. A row created from a
-	Delivery Note (dn_detail) is already delivered. Drop-ship rows are left
-	out: ERPNext does not make a Delivery Note for them. Non-stock rows are
-	not delivery work, so a service-only invoice is Delivered.
+	Sales Invoice has no per_delivered column (that percent lives on Sales
+	Order, and on the linked order below as so.per_delivered). Pending is
+	update_stock off, not a credit note, and a stock row whose qty is still
+	above delivered_qty. ERPNext's status updater writes that delivered_qty
+	from Delivery Note Item.si_detail, so a parent-level against_sales_invoice
+	match is not used: one delivered line must not mark the whole invoice
+	delivered.
+
+	A row created from a Delivery Note (dn_detail or delivery_note) is
+	already delivered, as is a row a submitted Delivery Note item points at
+	(si_detail). Drop-ship rows are left out: ERPNext does not make a
+	Delivery Note for them. Non-stock rows are not delivery work, so a
+	service-only invoice is Delivered. An update_stock invoice is Delivered
+	because the stock move happens on submit. A credit note is Delivered.
+	An invoice billed from a Sales Order is Delivered once that order (or
+	the order item) has nothing left to ship, which is the usual
+	SO → DN → SI flow: dn_detail stays empty and delivered_qty stays 0.
 	"""
-	return f"""IFNULL({alias}.update_stock, 0) = 0
-		AND IFNULL({alias}.is_return, 0) = 0
-		AND EXISTS (
-			SELECT 1
-			FROM `tabSales Invoice Item` sii
-			INNER JOIN `tabItem` item ON item.name = sii.item_code
-			WHERE sii.parent = {alias}.name
-				AND item.is_stock_item = 1
-				AND IFNULL(sii.delivered_by_supplier, 0) = 0
-				AND IFNULL(sii.dn_detail, '') = ''
-				AND IFNULL(sii.qty, 0) - IFNULL(sii.delivered_qty, 0) > 0.000001
-		)"""
+	return f"""EXISTS (
+		SELECT 1
+		FROM `tabSales Invoice Item` sii
+		INNER JOIN `tabItem` item ON item.name = sii.item_code
+		WHERE sii.parent = {alias}.name
+			AND {_si_line_awaiting_delivery_sql(alias, "sii")}
+	)"""
+
+
+def _company_rate_sql(alias: str = "doc") -> str:
+	"""Transaction currency to company currency. A missing rate stays at 1."""
+	return f"IF(IFNULL({alias}.conversion_rate, 0) = 0, 1, {alias}.conversion_rate)"
+
+
+def _payment_pending_document_sql(doctype: str, alias: str = "doc") -> str:
+	"""Company-currency amount still to collect on one document.
+
+	Sales Invoice uses outstanding_amount. Sales Order uses the same balance
+	as the payment filter, scaled by the order conversion rate. per_billed
+	is not a Sales Invoice column and is not used.
+	"""
+	if doctype == "Sales Invoice":
+		return f"(IFNULL({alias}.outstanding_amount, 0) * ({_company_rate_sql(alias)}))"
+	return f"(({_sales_order_amount_due_sql(alias)}) * ({_company_rate_sql(alias)}))"
+
+
+def _undelivered_fraction_sql(row_alias: str = "item_row") -> str:
+	"""Share of the row qty that is still to ship. Over-delivery contributes nothing."""
+	qty = f"IFNULL({row_alias}.qty, 0)"
+	delivered = f"IFNULL({row_alias}.delivered_qty, 0)"
+	return f"""CASE
+		WHEN ABS({qty}) < 0.000001 THEN 0
+		WHEN {qty} - {delivered} < 0 THEN 0
+		ELSE ({qty} - {delivered}) / {qty}
+	END"""
+
+
+def _line_delivery_pending_sql(doctype: str) -> str:
+	"""VAT-inclusive value of the quantity on one row that is still to ship.
+
+	A row that is fully delivered contributes nothing. A partly delivered row
+	contributes that line's value times the undelivered share of its qty.
+	"""
+	if doctype == "Sales Invoice":
+		awaiting = _si_line_awaiting_delivery_sql("doc", "item_row")
+	else:
+		awaiting = _so_line_awaiting_delivery_sql("doc", "item_row")
+	return f"""CASE
+		WHEN {awaiting} THEN ({_item_inclusive_amount_sql()}) * ({_undelivered_fraction_sql("item_row")})
+		ELSE 0
+	END"""
+
+
+def _payment_pending_amount_sql(doctype: str, item_level: bool) -> str:
+	"""Pending collection for the query grain.
+
+	A line takes its share of the document balance so filtered item groups
+	still sum to the outstanding that belongs to those lines.
+	"""
+	document_pending = _payment_pending_document_sql(doctype)
+	if not item_level:
+		return document_pending
+	return f"""CASE
+		WHEN ABS(doc.base_grand_total) < 0.0000001 THEN 0
+		ELSE ({_item_inclusive_amount_sql()}) * ({document_pending}) / doc.base_grand_total
+	END"""
+
+
+def _undelivered_line_sum_sql(doctype: str) -> str:
+	"""Sum of VAT-inclusive values still to ship on one document's lines."""
+	line_sql = _line_delivery_pending_sql(doctype)
+	item_doctype = DOCTYPE_META[doctype]["item_doctype"]
+	return f"""(
+		SELECT IFNULL(SUM({line_sql}), 0)
+		FROM `tab{item_doctype}` item_row
+		INNER JOIN `tabItem` item ON item.name = item_row.item_code
+		{_item_tax_joins()}
+		WHERE item_row.parent = doc.name
+			AND item_row.parenttype = %(parenttype)s
+	)"""
+
+
+def _delivery_pending_amount_sql(doctype: str, item_level: bool) -> str:
+	"""Sum of VAT-inclusive line values still to ship.
+
+	Customer and order rows add those line values. When a Sales Order is
+	still pending but every line's delivered_qty already covers qty, the
+	line sum is 0 and the order total times the undelivered share of
+	per_delivered is used instead. Item rows keep the undelivered value of
+	that line. Sales Invoice lines still have to be company stock that no
+	Delivery Note or delivered Sales Order has already covered.
+	"""
+	if item_level:
+		return _line_delivery_pending_sql(doctype)
+	if doctype == "Sales Order":
+		line_sum = _undelivered_line_sum_sql(doctype)
+		# per_delivered 0 means ERPNext has not marked any of the order shipped.
+		header_share = (
+			"(IFNULL(doc.base_grand_total, 0) * (100 - IFNULL(doc.per_delivered, 0)) / 100)"
+		)
+		return f"""CASE
+			WHEN {_sales_order_delivered_sql("doc")} THEN 0
+			WHEN ({line_sum}) > 0.000001 THEN ({line_sum})
+			ELSE {header_share}
+		END"""
+	return _undelivered_line_sum_sql(doctype)
+
+
+def _pending_amount_exprs(doctype: str, status: str, delivery_status: str, item_level: bool) -> list[tuple[str, str]]:
+	"""(column, sql) for each Pending chip that is on. All and settled chips add none."""
+	status = _validate_status(status)
+	delivery_status = _validate_delivery_status(delivery_status)
+	exprs: list[tuple[str, str]] = []
+	if status == STATUS_PENDING:
+		exprs.append(("payment_pending", _payment_pending_amount_sql(doctype, item_level)))
+	if delivery_status == DELIVERY_PENDING:
+		exprs.append(("delivery_pending", _delivery_pending_amount_sql(doctype, item_level)))
+	return exprs
 
 
 def _get_company() -> str:
@@ -523,6 +924,7 @@ def _get_years(
 	sales_persons: list[str] | None = None,
 	status: str = STATUS_ALL,
 	delivery_status: str = DELIVERY_ALL,
+	invoiced=INVOICED_NO,
 ) -> list[int]:
 	date_field = DOCTYPE_META[doctype]["date_field"]
 	current_year = getdate().year
@@ -538,17 +940,16 @@ def _get_years(
 	delivery = _delivery_condition(doctype, delivery_status)
 	if delivery:
 		conditions.append(delivery)
+	invoiced_sql = _invoiced_condition(doctype, invoiced)
+	if invoiced_sql:
+		conditions.append(invoiced_sql)
 	if sales_persons is not None:
 		# Restricted users only see years that contain their own documents.
-		conditions.append(
-			"""EXISTS (
-				SELECT 1 FROM `tabSales Team` st
-				WHERE st.parent = doc.name
-					AND st.parenttype = %s
-					AND st.sales_person IN %s
-			)"""
-		)
-		values.extend([doctype, tuple(sales_persons) or ("",)])
+		conditions.append(_sales_person_condition(doctype, named=False))
+		person_tuple = tuple(sales_persons) or ("",)
+		values.extend([doctype, person_tuple])
+		if doctype == "Sales Invoice":
+			values.append(person_tuple)
 	rows = frappe.db.sql(
 		f"""
 		SELECT DISTINCT YEAR(doc.`{date_field}`) AS y
@@ -574,6 +975,79 @@ def _parse_names(value) -> list[str]:
 	return [str(v).strip() for v in value if v and str(v).strip()]
 
 
+def _parse_customers(filters) -> list[str]:
+	"""customers list, or a single customer, from the request filters."""
+	customers = _parse_names(filters.get("customers"))
+	if customers:
+		return customers
+	return _parse_names(filters.get("customer"))
+
+
+def _sales_person_condition(doctype: str, alias: str = "doc", *, named: bool = True) -> str:
+	"""Sales Team on this document, or on return_against when the credit note has none.
+
+	ERPNext's Return action does not copy Sales Team. Without this, a credit
+	note is dropped as soon as a salesperson chip is on, so it never shows
+	under Group by Invoice and never reduces that person's totals.
+	"""
+	parenttype = "%(parenttype)s" if named else "%s"
+	persons = "%(sales_persons)s" if named else "%s"
+	own = f"""EXISTS (
+			SELECT 1 FROM `tabSales Team` st
+			WHERE st.parent = {alias}.name
+				AND st.parenttype = {parenttype}
+				AND st.sales_person IN {persons}
+		)"""
+	if doctype != "Sales Invoice":
+		return own
+	return f"""({own}
+		OR (
+			IFNULL({alias}.is_return, 0) = 1
+			AND IFNULL({alias}.return_against, '') != ''
+			AND NOT EXISTS (
+				SELECT 1 FROM `tabSales Team` own_st
+				WHERE own_st.parent = {alias}.name
+					AND own_st.parenttype = 'Sales Invoice'
+			)
+			AND EXISTS (
+				SELECT 1 FROM `tabSales Team` src
+				WHERE src.parent = {alias}.return_against
+					AND src.parenttype = 'Sales Invoice'
+					AND src.sales_person IN {persons}
+			)
+		))"""
+
+
+def _sales_order_return_total_sql(alias: str = "doc") -> str:
+	"""Already-negative VAT-inclusive credit notes billed from this order.
+
+	A credit note is linked when a Sales Invoice Item.sales_order points at
+	the order. Adding the sum deducts the return. Zero when none exist.
+	"""
+	return f"""IFNULL((
+		SELECT SUM(si.base_grand_total)
+		FROM `tabSales Invoice` si
+		WHERE si.docstatus = 1
+			AND IFNULL(si.is_return, 0) = 1
+			AND EXISTS (
+				SELECT 1 FROM `tabSales Invoice Item` sii
+				WHERE sii.parent = si.name
+					AND sii.sales_order = {alias}.name
+			)
+	), 0)"""
+
+
+def _sales_order_has_invoice_sql(alias: str = "doc") -> str:
+	"""Submitted non-return invoice billed from this order."""
+	return f"""EXISTS (
+		SELECT 1 FROM `tabSales Invoice` si
+		INNER JOIN `tabSales Invoice Item` sii ON sii.parent = si.name
+		WHERE si.docstatus = 1
+			AND IFNULL(si.is_return, 0) = 0
+			AND sii.sales_order = {alias}.name
+	)"""
+
+
 def _base_conditions(
 	doctype,
 	company,
@@ -584,10 +1058,13 @@ def _base_conditions(
 	sales_persons,
 	status=STATUS_ALL,
 	delivery_status=DELIVERY_ALL,
+	customers=None,
+	invoiced=INVOICED_NO,
 ):
 	date_field = meta["date_field"]
 	status = _validate_status(status)
 	delivery_status = _validate_delivery_status(delivery_status)
+	invoiced = _validate_invoiced(invoiced)
 	conditions = [
 		"doc.docstatus = 1",
 		"doc.company = %(company)s",
@@ -599,6 +1076,7 @@ def _base_conditions(
 	# negative. Pending / Paid splits those submitted documents by what is
 	# still due. All leaves the split off. Cancelled rows are excluded by
 	# docstatus = 1. Dates use the document's own posting or transaction date.
+	# Sales Order also splits by the Invoiced flag: default is not billed.
 
 	payment = _payment_condition(doctype, status)
 	if payment:
@@ -607,6 +1085,10 @@ def _base_conditions(
 	delivery = _delivery_condition(doctype, delivery_status)
 	if delivery:
 		conditions.append(delivery)
+
+	invoiced_sql = _invoiced_condition(doctype, invoiced)
+	if invoiced_sql:
+		conditions.append(invoiced_sql)
 
 	if month_nums is not None:
 		conditions.append(f"MONTH(doc.`{date_field}`) IN %(months)s")
@@ -618,17 +1100,12 @@ def _base_conditions(
 		values["weeks"] = weeks
 
 	if sales_persons:
-		conditions.append(
-			"""
-			EXISTS (
-				SELECT 1 FROM `tabSales Team` st
-				WHERE st.parent = doc.name
-					AND st.parenttype = %(parenttype)s
-					AND st.sales_person IN %(sales_persons)s
-			)
-			"""
-		)
+		conditions.append(_sales_person_condition(doctype))
 		values["sales_persons"] = sales_persons
+
+	if customers:
+		conditions.append("doc.customer IN %(customers)s")
+		values["customers"] = customers
 
 	return conditions, values
 
@@ -662,9 +1139,20 @@ def inclusive_line_amount(
 	return item_pre * flt(base_grand_total) / invoice_pre
 
 
-def _parent_amount_sql() -> str:
-	"""VAT-inclusive document total in company currency."""
-	return "doc.base_grand_total"
+def _parent_amount_sql(doctype: str | None = None, alias: str = "doc") -> str:
+	"""VAT-inclusive document total in company currency.
+
+	Sales Order adds linked credit notes when the order also has an invoice,
+	so one order with invoice and return is shown net of the return.
+	"""
+	total = f"{alias}.base_grand_total"
+	if doctype == "Sales Order":
+		return f"""CASE
+			WHEN {_sales_order_has_invoice_sql(alias)}
+			THEN ({total}) + ({_sales_order_return_total_sql(alias)})
+			ELSE {total}
+		END"""
+	return total
 
 
 def _item_tax_joins() -> str:
@@ -707,45 +1195,91 @@ def _item_tax_joins() -> str:
 	"""
 
 
-def _item_inclusive_amount_sql() -> str:
+def _item_inclusive_amount_sql(doctype: str | None = None) -> str:
 	"""SQL twin of inclusive_line_amount()."""
 	item_pre = "(item_row.base_net_amount + IFNULL(item_tax.tax_amount, 0))"
 	invoice_pre = "(doc.base_net_total + IFNULL(doc_tax.tax_amount, 0))"
-	return f"""
+	line = f"""
 		CASE
 			WHEN ABS({invoice_pre}) < 0.0000001 THEN {item_pre}
 			ELSE {item_pre} * doc.base_grand_total / {invoice_pre}
 		END
 	"""
+	if doctype != "Sales Order":
+		return line
+	# Keep item rows summing to the net order total (order plus linked returns).
+	net = _parent_amount_sql("Sales Order")
+	return f"""
+		CASE
+			WHEN ABS(doc.base_grand_total) < 0.0000001 THEN {line}
+			ELSE ({line}) * ({net}) / doc.base_grand_total
+		END
+	"""
 
 
-def _query_parent_totals(doctype, conditions, values, page, page_size, export, group_by=GROUP_CUSTOMER):
+def _query_parent_totals(
+	doctype,
+	conditions,
+	values,
+	page,
+	page_size,
+	export,
+	group_by=GROUP_CUSTOMER,
+	status=STATUS_ALL,
+	delivery_status=DELIVERY_ALL,
+):
 	group_by = _validate_group_by(group_by)
-	if _uses_item_level(group_by, []):
+	item_level = _uses_item_level(group_by, [])
+	pending = _pending_amount_exprs(doctype, status, delivery_status, item_level)
+	if item_level:
 		return _query_item_level(
-			doctype, DOCTYPE_META[doctype], conditions, values, [], page, page_size, export, group_by
+			doctype,
+			DOCTYPE_META[doctype],
+			conditions,
+			values,
+			[],
+			page,
+			page_size,
+			export,
+			group_by,
+			pending,
 		)
 	return _query_grouped_sql(
 		f"FROM `tab{doctype}` doc",
 		conditions,
 		values,
-		_parent_amount_sql(),
+		_parent_amount_sql(doctype),
 		page,
 		page_size,
 		export,
 		group_by,
+		pending,
+		doctype,
 	)
 
 
 def _query_with_item_groups(
-	doctype, meta, conditions, values, item_groups, page, page_size, export, group_by=GROUP_CUSTOMER
+	doctype,
+	meta,
+	conditions,
+	values,
+	item_groups,
+	page,
+	page_size,
+	export,
+	group_by=GROUP_CUSTOMER,
+	status=STATUS_ALL,
+	delivery_status=DELIVERY_ALL,
 ):
+	pending = _pending_amount_exprs(doctype, status, delivery_status, True)
 	return _query_item_level(
-		doctype, meta, conditions, values, item_groups, page, page_size, export, group_by
+		doctype, meta, conditions, values, item_groups, page, page_size, export, group_by, pending
 	)
 
 
-def _query_item_level(doctype, meta, conditions, values, item_groups, page, page_size, export, group_by):
+def _query_item_level(
+	doctype, meta, conditions, values, item_groups, page, page_size, export, group_by, pending_exprs=None
+):
 	item_doctype = meta["item_doctype"]
 	conditions = list(conditions)
 	values = dict(values)
@@ -763,18 +1297,37 @@ def _query_item_level(doctype, meta, conditions, values, item_groups, page, page
 		from_sql,
 		conditions,
 		values,
-		_item_inclusive_amount_sql(),
+		_item_inclusive_amount_sql(doctype),
 		page,
 		page_size,
 		export,
 		group_by,
+		pending_exprs,
+		doctype,
 	)
 
 
-def _query_grouped_sql(from_sql, conditions, values, amount_sql, page, page_size, export, group_by):
-	spec = _group_spec(group_by)
+def _query_grouped_sql(
+	from_sql,
+	conditions,
+	values,
+	amount_sql,
+	page,
+	page_size,
+	export,
+	group_by,
+	pending_exprs=None,
+	doctype=None,
+):
+	spec = _group_spec(group_by, doctype)
+	pending_exprs = list(pending_exprs or [])
 	where_sql = " AND ".join(conditions)
 	select_sql = spec.select.replace("{amount}", amount_sql)
+	if pending_exprs:
+		select_sql += ", " + ", ".join(f"SUM({expr}) AS {key}" for key, expr in pending_exprs)
+	total_select = f"COALESCE(SUM({amount_sql}), 0)"
+	if pending_exprs:
+		total_select += ", " + ", ".join(f"COALESCE(SUM({expr}), 0)" for _key, expr in pending_exprs)
 
 	count_row = frappe.db.sql(
 		f"""
@@ -791,13 +1344,17 @@ def _query_grouped_sql(from_sql, conditions, values, amount_sql, page, page_size
 
 	total_row = frappe.db.sql(
 		f"""
-		SELECT COALESCE(SUM({amount_sql}), 0)
+		SELECT {total_select}
 		{from_sql}
 		WHERE {where_sql}
 		""",
 		values,
 	)
 	grand_total = flt(total_row[0][0]) if total_row else 0.0
+	pending_totals = {key: 0.0 for key, _expr in pending_exprs}
+	if total_row:
+		for index, (key, _expr) in enumerate(pending_exprs, start=1):
+			pending_totals[key] = flt(total_row[0][index])
 
 	limit_sql, values = _limit_clause(values, page, page_size, export, group_count)
 	rows = frappe.db.sql(
@@ -812,7 +1369,7 @@ def _query_grouped_sql(from_sql, conditions, values, amount_sql, page, page_size
 		values,
 		as_dict=True,
 	)
-	return _format_rows(rows, group_by), grand_total, group_count
+	return _format_rows(rows, group_by), grand_total, group_count, pending_totals
 
 
 def _limit_clause(values, page, page_size, export, customer_count):
@@ -845,6 +1402,10 @@ def _format_rows(rows, group_by=GROUP_CUSTOMER):
 	for row in rows:
 		row = _row_as_dict(row)
 		out = {"amount": flt(row.get("amount"))}
+		if "payment_pending" in row:
+			out["payment_pending"] = flt(row.get("payment_pending"))
+		if "delivery_pending" in row:
+			out["delivery_pending"] = flt(row.get("delivery_pending"))
 		invoice = _row_val(row, "invoice", "name")
 		customer = _row_val(row, "customer")
 		customer_name = _row_val(row, "customer_name", "customer")
@@ -854,6 +1415,11 @@ def _format_rows(rows, group_by=GROUP_CUSTOMER):
 
 		if group_by == GROUP_INVOICE or invoice:
 			out["invoice"] = invoice or ""
+			if group_by == GROUP_INVOICE:
+				out["is_return"] = cint(row.get("is_return"))
+				return_against = _row_val(row, "return_against")
+				if return_against:
+					out["return_against"] = return_against
 		if group_by in (GROUP_CUSTOMER, GROUP_INVOICE) or customer or customer_name:
 			out["customer"] = customer
 			out["customer_name"] = customer_name or customer or _("(No Customer)")
