@@ -1186,9 +1186,13 @@ class SalesPersonWiseAnalysis {
 				const invoice_id = row.invoice || row.name || "";
 				const invoice = frappe.utils.escape_html(invoice_id);
 				const customer_name = frappe.utils.escape_html(row.customer_name || row.customer || "");
-				const invoice_cell = invoice_id
+				const return_badge = cint(row.is_return)
+					? ` <span class="spa-return-badge">${__("Return")}</span>`
+					: "";
+				const invoice_link = invoice_id
 					? `<a href="/app/${route}/${encodeURIComponent(invoice_id)}">${invoice}</a>`
 					: invoice;
+				const invoice_cell = `${invoice_link}${return_badge}`;
 				const customer_cell = row.customer
 					? `<a href="/app/customer/${encodeURIComponent(row.customer)}">${customer_name}</a>`
 					: customer_name;

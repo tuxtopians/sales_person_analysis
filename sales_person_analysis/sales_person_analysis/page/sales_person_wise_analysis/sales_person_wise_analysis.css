@@ -876,6 +876,20 @@
 	font-weight: 600;
 }
 
+.spa-page .spa-return-badge {
+	display: inline-block;
+	margin-inline-start: 0.35rem;
+	padding: 0.05rem 0.4rem;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	color: var(--text-muted, #6b6b6b);
+	background: var(--bg-color, #f4f4f4);
+	border: 1px solid var(--border-color, #d1d8dd);
+	border-radius: 3px;
+	vertical-align: middle;
+}
+
 .spa-page .spa-amount-pending {
 	color: #9a6a0a;
 	font-weight: 600;

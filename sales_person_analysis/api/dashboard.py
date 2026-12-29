@@ -230,7 +230,7 @@ def _line_from(doctype, meta, item_groups, conditions, values):
 		INNER JOIN `tabItem` item ON item.name = item_row.item_code
 		{_item_tax_joins()}
 	"""
-	return from_sql, _item_inclusive_amount_sql(), conditions, values
+	return from_sql, _item_inclusive_amount_sql(doctype), conditions, values
 
 
 def _customers_parent(query):
@@ -251,7 +251,7 @@ def _customers_parent(query):
 		f"""
 		SELECT doc.customer AS customer,
 			MAX(doc.customer_name) AS customer_name,
-			COALESCE(SUM({_parent_amount_sql()}), 0) AS amount,
+			COALESCE(SUM({_parent_amount_sql(query["doctype"])}), 0) AS amount,
 			COUNT(DISTINCT doc.name) AS document_count
 		FROM `tab{query["doctype"]}` doc
 		WHERE {where_sql}

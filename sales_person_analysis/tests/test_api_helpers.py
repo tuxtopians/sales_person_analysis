@@ -105,6 +105,24 @@ class TestApiHelpers(UnitTestCase):
 		)
 		self.assertEqual(invoice_rows[0]["invoice"], "SINV-1")
 		self.assertEqual(invoice_rows[0]["customer_name"], "Alpha")
+		self.assertEqual(invoice_rows[0]["is_return"], 0)
+		self.assertNotIn("return_against", invoice_rows[0])
+		return_rows = analysis_mod._format_rows(
+			[
+				frappe_dict(
+					invoice="CN-1",
+					customer="C1",
+					customer_name="Alpha",
+					amount=-5,
+					is_return=1,
+					return_against="SINV-1",
+				)
+			],
+			"Invoice",
+		)
+		self.assertEqual(return_rows[0]["is_return"], 1)
+		self.assertEqual(return_rows[0]["return_against"], "SINV-1")
+		self.assertLess(flt(return_rows[0]["amount"]), 0)
 		item_rows = analysis_mod._format_rows([frappe_dict(item="ITEM-1", item_name=None, amount=8)], "Item")
 		self.assertEqual(item_rows[0]["item"], "ITEM-1")
 		self.assertEqual(item_rows[0]["item_name"], "ITEM-1")
@@ -178,6 +196,24 @@ class TestApiHelpers(UnitTestCase):
 		self.assertEqual(invoice_rows[-1][0], "Grand Total (incl. VAT)")
 		self.assertEqual(flt(invoice_rows[-1][-1]), 10.0)
 
+		return_rows = analysis_mod._excel_rows(
+			{
+				"group_by": "Invoice",
+				"doctype": "Sales Invoice",
+				"rows": [
+					{
+						"invoice": "CN-1",
+						"customer_name": "Alpha",
+						"amount": -5,
+						"is_return": 1,
+					}
+				],
+				"grand_total": -5,
+			}
+		)
+		self.assertIn("Return", return_rows[1][0])
+		self.assertEqual(flt(return_rows[1][2]), -5.0)
+
 		order_rows = analysis_mod._excel_rows(
 			{
 				"group_by": "Invoice",
@@ -249,7 +285,10 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("doc.docstatus = 1", joined)
 		self.assertNotIn("outstanding_amount", joined)
 		# Credit notes stay in the query. Their stored amounts are negative.
-		self.assertNotIn("is_return", joined)
+		# is_return appears only so a credit note without Sales Team can inherit
+		# the original invoice's team — not as an exclusion.
+		self.assertNotIn("IFNULL(doc.is_return, 0) = 0", joined)
+		self.assertIn("return_against", joined)
 		self.assertIn("MONTH", joined)
 		self.assertIn(week_sql, joined)
 		self.assertIn("DAYOFWEEK", joined)
@@ -765,6 +804,27 @@ class TestApiHelpers(UnitTestCase):
 		self.assertNotIn("base_net_total", sql)
 		self.assertNotIn("base_rounded_total", sql)
 
+	def test_sales_person_condition_inherits_return_against(self):
+		si = analysis_mod._sales_person_condition("Sales Invoice")
+		self.assertIn("return_against", si)
+		self.assertIn("is_return", si)
+		self.assertIn("%(sales_persons)s", si)
+		so = analysis_mod._sales_person_condition("Sales Order")
+		self.assertNotIn("return_against", so)
+		self.assertNotIn("is_return", so)
+
+	def test_parent_amount_sql_sales_order_nets_linked_returns(self):
+		sql = analysis_mod._parent_amount_sql("Sales Order")
+		self.assertIn("is_return", sql)
+		self.assertIn("sales_order", sql)
+		self.assertIn("base_grand_total", sql)
+		invoice_sql = analysis_mod._parent_amount_sql("Sales Invoice")
+		self.assertEqual(invoice_sql, "doc.base_grand_total")
+		self.assertNotIn("is_return", invoice_sql)
+		so_lines = analysis_mod._item_inclusive_amount_sql("Sales Order")
+		self.assertIn("sales_order", so_lines)
+		self.assertIn("is_return", so_lines)
+
 	def test_item_inclusive_sql_uses_item_wise_tax(self):
 		joins = analysis_mod._item_tax_joins()
 		expr = analysis_mod._item_inclusive_amount_sql()
@@ -826,7 +886,36 @@ class TestApiHelpers(UnitTestCase):
 		self.assertIn("doc.name AS invoice", joined)
 		self.assertIn("GROUP BY doc.name, doc.customer", joined)
 		self.assertIn("doc.base_grand_total", joined)
+		self.assertIn("is_return", joined)
+		self.assertIn("return_against", joined)
 		self.assertNotIn("tabSales Invoice Item", joined)
+
+	def test_parent_query_sales_order_nets_linked_returns(self):
+		captured = []
+
+		def fake_sql(query, *args, **kwargs):
+			captured.append(query)
+			if "COUNT" in query:
+				return [(0,)]
+			if "COALESCE" in query:
+				return [(0,)]
+			return []
+
+		with patch("sales_person_analysis.api.analysis.frappe.db.sql", side_effect=fake_sql):
+			analysis_mod._query_parent_totals(
+				"Sales Order",
+				["doc.docstatus = 1"],
+				{"parenttype": "Sales Order"},
+				1,
+				20,
+				0,
+				"Invoice",
+			)
+		joined = " ".join(captured)
+		self.assertIn("doc.name AS invoice", joined)
+		self.assertIn("si.is_return", joined)
+		self.assertIn("sii.sales_order", joined)
+		self.assertNotIn("doc.is_return", joined)
 
 	def test_parent_query_item_uses_line_amounts(self):
 		captured = []

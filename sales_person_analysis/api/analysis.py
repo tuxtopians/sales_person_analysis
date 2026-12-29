@@ -20,13 +20,17 @@ Amount rules
   has no category column in ERPNext v16, so sales tax rows are not filtered
   by tax category.
 - Salesperson filter uses EXISTS on Sales Team so multi-person documents are
-  counted once. Amounts are not weighted by allocated_percentage.
+  counted once. Amounts are not weighted by allocated_percentage. A credit
+  note with no Sales Team of its own inherits the team on return_against,
+  so ERPNext's Return button still lets that invoice show and reduce the
+  salesperson's figures.
 - SI and SO amounts are never combined in one result set.
 - Submitted credit notes (Sales Invoice, is_return = 1, docstatus = 1) are
   included. ERPNext already stores their base_grand_total, base_net_amount,
   and item-wise tax as negative numbers, so the SUM subtracts the return.
   Do not negate those amounts again. Week and month use the credit note's
-  own posting_date. Drafts and cancelled credit notes stay out.
+  own posting_date. Drafts and cancelled credit notes stay out. Group by
+  Invoice lists each credit note as its own row, marked is_return.
 - Payment status filters submitted documents only. Pending means money is
   still due: a Sales Invoice with outstanding_amount > 0, or a Sales Order
   whose order total is not covered by payments on linked submitted invoices
@@ -64,12 +68,17 @@ Amount rules
   not fully billed (Not Billed or Partly Billed). Checked means invoiced:
   Fully Billed, Closed, or per_billed at ERPNext's 99.999999 cutoff. See
   _invoiced_condition. Sales Invoice ignores the flag.
-- Sales Order has no return document. A credit note does not change a
-  submitted order's base_grand_total, so Sales Order mode is order totals only.
+- Sales Order has no return document of its own. When a submitted order
+  has a linked invoice and a linked credit note (Sales Invoice Item.sales_order),
+  Sales Order mode adds that credit note's already-negative base_grand_total
+  so the order total is net of the return. An order with no linked return
+  stays the submitted order total. Item and item-group rows scale to the
+  same net so they still sum to the order figure.
 - Group by Customer or Invoice without an item-group filter uses each
-  document's base_grand_total. Group by Item or Item Group, and any group
-  once an item-group filter is on, uses inclusive_line_amount() so a
-  document's lines still sum to its base_grand_total.
+  document's base_grand_total (Sales Order: net of linked returns). Group
+  by Item or Item Group, and any group once an item-group filter is on,
+  uses inclusive_line_amount() so a document's lines still sum to that
+  document total.
 - A customer filter (customers / customer) limits rows to those documents.
   The desk page sets it when a customer row is clicked, then groups by Invoice.
 """
@@ -366,8 +375,11 @@ def _excel_headers(group_by: str, doctype: str, amount_header: str) -> list:
 def _excel_data_row(group_by: str, row, pending_keys: list[str] | None = None) -> list:
 	amount = flt(row.get("amount"))
 	if group_by == GROUP_INVOICE:
+		invoice = row.get("invoice") or ""
+		if cint(row.get("is_return")) and invoice:
+			invoice = f"{invoice} ({_('Return')})"
 		cells = [
-			row.get("invoice") or "",
+			invoice,
 			row.get("customer_name") or row.get("customer") or "",
 			amount,
 		]
@@ -461,14 +473,20 @@ def _uses_item_level(group_by: str, item_groups) -> bool:
 	return bool(item_groups) or group_by in (GROUP_ITEM, GROUP_ITEM_GROUP)
 
 
-def _group_spec(group_by: str):
+def _group_spec(group_by: str, doctype: str | None = None):
 	"""SELECT / GROUP BY / ORDER BY for one grouping. {amount} is filled later."""
 	group_by = _validate_group_by(group_by)
 	if group_by == GROUP_INVOICE:
+		return_cols = ""
+		if doctype == "Sales Invoice":
+			return_cols = (
+				", MAX(IFNULL(doc.is_return, 0)) AS is_return, "
+				"MAX(IFNULL(doc.return_against, '')) AS return_against"
+			)
 		return frappe._dict(
 			select=(
 				"doc.name AS name, doc.name AS invoice, doc.customer AS customer, "
-				"MAX(doc.customer_name) AS customer_name, SUM({amount}) AS amount"
+				f"MAX(doc.customer_name) AS customer_name, SUM({{amount}}) AS amount{return_cols}"
 			),
 			group="doc.name, doc.customer",
 			order="amount DESC, name ASC",
@@ -927,15 +945,11 @@ def _get_years(
 		conditions.append(invoiced_sql)
 	if sales_persons is not None:
 		# Restricted users only see years that contain their own documents.
-		conditions.append(
-			"""EXISTS (
-				SELECT 1 FROM `tabSales Team` st
-				WHERE st.parent = doc.name
-					AND st.parenttype = %s
-					AND st.sales_person IN %s
-			)"""
-		)
-		values.extend([doctype, tuple(sales_persons) or ("",)])
+		conditions.append(_sales_person_condition(doctype, named=False))
+		person_tuple = tuple(sales_persons) or ("",)
+		values.extend([doctype, person_tuple])
+		if doctype == "Sales Invoice":
+			values.append(person_tuple)
 	rows = frappe.db.sql(
 		f"""
 		SELECT DISTINCT YEAR(doc.`{date_field}`) AS y
@@ -967,6 +981,71 @@ def _parse_customers(filters) -> list[str]:
 	if customers:
 		return customers
 	return _parse_names(filters.get("customer"))
+
+
+def _sales_person_condition(doctype: str, alias: str = "doc", *, named: bool = True) -> str:
+	"""Sales Team on this document, or on return_against when the credit note has none.
+
+	ERPNext's Return action does not copy Sales Team. Without this, a credit
+	note is dropped as soon as a salesperson chip is on, so it never shows
+	under Group by Invoice and never reduces that person's totals.
+	"""
+	parenttype = "%(parenttype)s" if named else "%s"
+	persons = "%(sales_persons)s" if named else "%s"
+	own = f"""EXISTS (
+			SELECT 1 FROM `tabSales Team` st
+			WHERE st.parent = {alias}.name
+				AND st.parenttype = {parenttype}
+				AND st.sales_person IN {persons}
+		)"""
+	if doctype != "Sales Invoice":
+		return own
+	return f"""({own}
+		OR (
+			IFNULL({alias}.is_return, 0) = 1
+			AND IFNULL({alias}.return_against, '') != ''
+			AND NOT EXISTS (
+				SELECT 1 FROM `tabSales Team` own_st
+				WHERE own_st.parent = {alias}.name
+					AND own_st.parenttype = 'Sales Invoice'
+			)
+			AND EXISTS (
+				SELECT 1 FROM `tabSales Team` src
+				WHERE src.parent = {alias}.return_against
+					AND src.parenttype = 'Sales Invoice'
+					AND src.sales_person IN {persons}
+			)
+		))"""
+
+
+def _sales_order_return_total_sql(alias: str = "doc") -> str:
+	"""Already-negative VAT-inclusive credit notes billed from this order.
+
+	A credit note is linked when a Sales Invoice Item.sales_order points at
+	the order. Adding the sum deducts the return. Zero when none exist.
+	"""
+	return f"""IFNULL((
+		SELECT SUM(si.base_grand_total)
+		FROM `tabSales Invoice` si
+		WHERE si.docstatus = 1
+			AND IFNULL(si.is_return, 0) = 1
+			AND EXISTS (
+				SELECT 1 FROM `tabSales Invoice Item` sii
+				WHERE sii.parent = si.name
+					AND sii.sales_order = {alias}.name
+			)
+	), 0)"""
+
+
+def _sales_order_has_invoice_sql(alias: str = "doc") -> str:
+	"""Submitted non-return invoice billed from this order."""
+	return f"""EXISTS (
+		SELECT 1 FROM `tabSales Invoice` si
+		INNER JOIN `tabSales Invoice Item` sii ON sii.parent = si.name
+		WHERE si.docstatus = 1
+			AND IFNULL(si.is_return, 0) = 0
+			AND sii.sales_order = {alias}.name
+	)"""
 
 
 def _base_conditions(
@@ -1021,16 +1100,7 @@ def _base_conditions(
 		values["weeks"] = weeks
 
 	if sales_persons:
-		conditions.append(
-			"""
-			EXISTS (
-				SELECT 1 FROM `tabSales Team` st
-				WHERE st.parent = doc.name
-					AND st.parenttype = %(parenttype)s
-					AND st.sales_person IN %(sales_persons)s
-			)
-			"""
-		)
+		conditions.append(_sales_person_condition(doctype))
 		values["sales_persons"] = sales_persons
 
 	if customers:
@@ -1069,9 +1139,20 @@ def inclusive_line_amount(
 	return item_pre * flt(base_grand_total) / invoice_pre
 
 
-def _parent_amount_sql() -> str:
-	"""VAT-inclusive document total in company currency."""
-	return "doc.base_grand_total"
+def _parent_amount_sql(doctype: str | None = None, alias: str = "doc") -> str:
+	"""VAT-inclusive document total in company currency.
+
+	Sales Order adds linked credit notes when the order also has an invoice,
+	so one order with invoice and return is shown net of the return.
+	"""
+	total = f"{alias}.base_grand_total"
+	if doctype == "Sales Order":
+		return f"""CASE
+			WHEN {_sales_order_has_invoice_sql(alias)}
+			THEN ({total}) + ({_sales_order_return_total_sql(alias)})
+			ELSE {total}
+		END"""
+	return total
 
 
 def _item_tax_joins() -> str:
@@ -1114,14 +1195,24 @@ def _item_tax_joins() -> str:
 	"""
 
 
-def _item_inclusive_amount_sql() -> str:
+def _item_inclusive_amount_sql(doctype: str | None = None) -> str:
 	"""SQL twin of inclusive_line_amount()."""
 	item_pre = "(item_row.base_net_amount + IFNULL(item_tax.tax_amount, 0))"
 	invoice_pre = "(doc.base_net_total + IFNULL(doc_tax.tax_amount, 0))"
-	return f"""
+	line = f"""
 		CASE
 			WHEN ABS({invoice_pre}) < 0.0000001 THEN {item_pre}
 			ELSE {item_pre} * doc.base_grand_total / {invoice_pre}
+		END
+	"""
+	if doctype != "Sales Order":
+		return line
+	# Keep item rows summing to the net order total (order plus linked returns).
+	net = _parent_amount_sql("Sales Order")
+	return f"""
+		CASE
+			WHEN ABS(doc.base_grand_total) < 0.0000001 THEN {line}
+			ELSE ({line}) * ({net}) / doc.base_grand_total
 		END
 	"""
 
@@ -1157,12 +1248,13 @@ def _query_parent_totals(
 		f"FROM `tab{doctype}` doc",
 		conditions,
 		values,
-		_parent_amount_sql(),
+		_parent_amount_sql(doctype),
 		page,
 		page_size,
 		export,
 		group_by,
 		pending,
+		doctype,
 	)
 
 
@@ -1205,19 +1297,29 @@ def _query_item_level(
 		from_sql,
 		conditions,
 		values,
-		_item_inclusive_amount_sql(),
+		_item_inclusive_amount_sql(doctype),
 		page,
 		page_size,
 		export,
 		group_by,
 		pending_exprs,
+		doctype,
 	)
 
 
 def _query_grouped_sql(
-	from_sql, conditions, values, amount_sql, page, page_size, export, group_by, pending_exprs=None
+	from_sql,
+	conditions,
+	values,
+	amount_sql,
+	page,
+	page_size,
+	export,
+	group_by,
+	pending_exprs=None,
+	doctype=None,
 ):
-	spec = _group_spec(group_by)
+	spec = _group_spec(group_by, doctype)
 	pending_exprs = list(pending_exprs or [])
 	where_sql = " AND ".join(conditions)
 	select_sql = spec.select.replace("{amount}", amount_sql)
@@ -1313,6 +1415,11 @@ def _format_rows(rows, group_by=GROUP_CUSTOMER):
 
 		if group_by == GROUP_INVOICE or invoice:
 			out["invoice"] = invoice or ""
+			if group_by == GROUP_INVOICE:
+				out["is_return"] = cint(row.get("is_return"))
+				return_against = _row_val(row, "return_against")
+				if return_against:
+					out["return_against"] = return_against
 		if group_by in (GROUP_CUSTOMER, GROUP_INVOICE) or customer or customer_name:
 			out["customer"] = customer
 			out["customer_name"] = customer_name or customer or _("(No Customer)")

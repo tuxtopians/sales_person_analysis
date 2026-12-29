@@ -214,9 +214,9 @@ def _from_and_amount(doctype, meta, item_groups, conditions, values):
 			INNER JOIN `tabItem` item ON item.name = item_row.item_code
 			{_item_tax_joins()}
 		"""
-		return from_sql, _item_inclusive_amount_sql(), conditions, values
+		return from_sql, _item_inclusive_amount_sql(doctype), conditions, values
 	from_sql = f"FROM `tab{doctype}` doc"
-	return from_sql, _parent_amount_sql(), conditions, values
+	return from_sql, _parent_amount_sql(doctype), conditions, values
 
 
 def _period_actuals(
