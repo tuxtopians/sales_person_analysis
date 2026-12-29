@@ -47,9 +47,9 @@ A Sales Order is delivered when `status` is Closed, Completed, or To Bill (deliv
 
 A Sales Invoice has no `per_delivered`, `per_billed`, `advance_paid`, `delivery_status`, or `skip_delivery_note` column. Those fields are read only on Sales Order. An invoice is pending when `update_stock` is off, it is not a credit note, and a stock row still has `qty` above `delivered_qty`. ERPNext writes that `delivered_qty` from the Delivery Note item link `si_detail`, so delivery is decided per row rather than by a parent `against_sales_invoice` match. A row from a Delivery Note (`dn_detail` or `delivery_note`) is already delivered, as is a row a submitted Delivery Note item points at (`si_detail`). A row billed from a Sales Order is Delivered once that order or order item has nothing left to ship, even when the invoice row has no `dn_detail` (the usual Sales Order → Delivery Note → Sales Invoice flow). Drop-ship rows are not company delivery work. A service-only invoice is Delivered. An `update_stock` invoice is Delivered, because the stock move happens on submit. A credit note is Delivered.
 
-The sales person is the one on the credit note's Sales Team, and role scope applies to that person. ERPNext's Return button does not copy Sales Team, so the sales person has to be on the credit note or it will not reduce that person's figures.
+The sales person is the one on the credit note's Sales Team, and role scope applies to that person. ERPNext's Return button does not copy Sales Team. When the credit note has no Sales Team of its own, Analysis uses the team on the original invoice (`return_against`) so the return still shows under Group by Invoice and still reduces that person's figures.
 
-Sales Order has no credit note. A return does not change the submitted order total, so Sales Order mode stays the order amounts only.
+Sales Order has no credit note document. When a submitted order has a linked invoice and a linked credit note (`Sales Invoice Item.sales_order`), Sales Order mode adds the credit note's already-negative total so the order amount is net of the return. An order with no linked return stays the submitted order total.
 
 ## Team and person summary
 

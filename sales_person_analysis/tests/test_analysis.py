@@ -1212,17 +1212,16 @@ class TestAnalysisAPI(IntegrationTestCase):
 			result = get_customer_wise_sales({"doctype": doctype, "status": status, **filters})
 			return flt(tu.amount_for_customer(result, customer) or 0)
 
+		returned_net = flt(returned_order.base_grand_total) + flt(credit.base_grand_total)
 		self.assertAlmostEqual(amount("Sales Order", "Pending"), flt(open_order.base_grand_total), places=2)
 		self.assertAlmostEqual(
 			amount("Sales Order", "Paid"),
-			flt(closed_order.base_grand_total) + flt(returned_order.base_grand_total),
+			flt(closed_order.base_grand_total) + returned_net,
 			places=2,
 		)
 		self.assertAlmostEqual(
 			amount("Sales Order", "All"),
-			flt(open_order.base_grand_total)
-			+ flt(closed_order.base_grand_total)
-			+ flt(returned_order.base_grand_total),
+			flt(open_order.base_grand_total) + flt(closed_order.base_grand_total) + returned_net,
 			places=2,
 		)
 		# Credit notes stay Paid in Sales Invoice mode; they must not drag

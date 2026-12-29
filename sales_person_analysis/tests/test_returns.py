@@ -4,14 +4,17 @@
 """Submitted credit notes reduce VAT-inclusive Sales Invoice totals.
 
 Amounts on a credit note are already negative. The page adds them. Drafts and
-cancelled credit notes stay out. Sales Order has no return document.
+cancelled credit notes stay out. Group by Invoice lists each credit note.
+A credit note without Sales Team inherits the original invoice's team.
+When a Sales Order has a linked invoice and a linked return, the order
+total is net of that return.
 """
 
 from __future__ import annotations
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_months, flt, getdate, today
+from frappe.utils import add_months, cint, flt, getdate, today
 
 from sales_person_analysis.api.analysis import get_customer_wise_sales, inclusive_line_amount
 from sales_person_analysis.api.period import NUM_TO_MONTH_ABBR, week_of_month
@@ -363,3 +366,89 @@ class TestSalesReturns(IntegrationTestCase):
 			flt(si.base_grand_total) + flt(credit.base_grand_total),
 			places=2,
 		)
+
+	def test_group_by_invoice_shows_credit_note_without_sales_team(self):
+		item, customer, sp = self._prepare("_SPA Return Invoice Group", "_SPA Return Invoice Group SP")
+		day = _past_day(1, 11)
+		si = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=day,
+			qty=2,
+			rate=120,
+			sales_persons=[sp],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", si.name))
+		# Empty list clears Sales Team. ERPNext's Return action may copy rows.
+		credit = tu.make_return_against(si.name, posting_date=day, sales_persons=[])
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", credit.name))
+		self.assertFalse(
+			frappe.db.exists("Sales Team", {"parent": credit.name, "parenttype": "Sales Invoice"})
+		)
+
+		result = self._query(day, sp, group_by="Invoice")
+		invoices = {row["invoice"]: row for row in result["rows"]}
+		self.assertIn(si.name, invoices)
+		self.assertIn(credit.name, invoices)
+		self.assertEqual(cint(invoices[si.name]["is_return"]), 0)
+		self.assertEqual(cint(invoices[credit.name]["is_return"]), 1)
+		self.assertEqual(invoices[credit.name]["return_against"], si.name)
+		self.assertLess(flt(invoices[credit.name]["amount"]), 0)
+		self.assertAlmostEqual(
+			flt(result["grand_total"]),
+			flt(si.base_grand_total) + flt(credit.base_grand_total),
+			places=2,
+		)
+
+	def test_sales_order_nets_linked_invoice_and_return(self):
+		item, customer, sp = self._prepare("_SPA Return SO Net", "_SPA Return SO Net SP")
+		day = getdate(today())
+		so = tu.make_so(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			transaction_date=day,
+			qty=2,
+			rate=175,
+			sales_persons=[sp],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Order", so.name))
+		si = tu.make_si(
+			company_name=self.company,
+			customer=customer,
+			item=item.name,
+			posting_date=day,
+			qty=2,
+			rate=175,
+			sales_persons=[sp],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", si.name))
+		si_item = frappe.db.get_value("Sales Invoice Item", {"parent": si.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", si_item, "sales_order", so.name)
+		credit = tu.make_return_against(
+			si.name,
+			posting_date=day,
+			qty_by_item={item.name: 1},
+			sales_persons=[sp],
+		)
+		self.addCleanup(lambda: tu.cancel_and_delete("Sales Invoice", credit.name))
+		credit_item = frappe.db.get_value("Sales Invoice Item", {"parent": credit.name}, "name")
+		frappe.db.set_value("Sales Invoice Item", credit_item, "sales_order", so.name)
+		self.assertLess(flt(credit.base_grand_total), 0)
+		expected = flt(so.base_grand_total) + flt(credit.base_grand_total)
+
+		orders = get_customer_wise_sales(
+			{
+				"doctype": "Sales Order",
+				"year": day.year,
+				"sales_persons": [sp],
+				"page": 1,
+				"page_size": 50,
+				"group_by": "Invoice",
+			}
+		)
+		order_row = next(row for row in orders["rows"] if row["invoice"] == so.name)
+		self.assertAlmostEqual(flt(order_row["amount"]), expected, places=2)
+		self.assertAlmostEqual(tu.amount_for_customer(orders, customer), expected, places=2)
+		self.assertAlmostEqual(flt(orders["grand_total"]), expected, places=2)
